@@ -1,0 +1,33 @@
+name: Lint
+
+# Checks every change to the workflows and scripts. Runs on pull requests,
+# including ones from forks, so it reads no secrets and writes nothing.
+#
+# Branch protection on main should require this check: "Lint".
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    name: Lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+      - name: actionlint
+        run: docker run --rm -v "$PWD:/repo" --workdir /repo rhysd/actionlint:1.7.12 -color
+      - name: shellcheck
+        run: shellcheck --severity=warning .github/scripts/*.sh setup/*.sh
+      - name: Repository rules
+        run: node .github/scripts/check-workflows.mjs

@@ -1,0 +1,71 @@
+name: Fetch release
+description: >
+  Downloads a release bundle from the private source repository, checks where
+  it came from, and unpacks it into bundle/. Optionally checks that the version
+  has been through stage. See .github/scripts/fetch-release.sh.
+
+inputs:
+  version:
+    description: 'Release version, for example 1.2.0 or 1.2.0-develop.3'
+    required: true
+  source-repo:
+    description: '<owner>/<name> of the private source repository'
+    required: true
+  client-id:
+    description: 'Client ID of the onengo-release-reader GitHub App'
+    required: true
+  private-key:
+    description: 'Private key of the onengo-release-reader GitHub App'
+    required: true
+  require-stage-proof:
+    description: 'Production: fail unless a stage/ tag here covers this release'
+    required: false
+    default: 'false'
+
+outputs:
+  source-sha:
+    description: 'Commit the release was built from'
+    value: ${{ steps.fetch.outputs.source_sha }}
+
+runs:
+  using: composite
+  steps:
+    - id: repo
+      shell: bash
+      env:
+        SOURCE_REPO: ${{ inputs.source-repo }}
+      run: |
+        set -euo pipefail
+        if ! [[ "$SOURCE_REPO" =~ ^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$ ]]; then
+          echo "::error::Set the SOURCE_REPO variable to <owner>/<name> of the source repository."
+          exit 1
+        fi
+        echo "owner=${SOURCE_REPO%%/*}" >> "$GITHUB_OUTPUT"
+        echo "name=${SOURCE_REPO#*/}" >> "$GITHUB_OUTPUT"
+
+    # Read-only, for the source repository only, and revoked when the job ends.
+    - id: token
+      uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+      with:
+        client-id: ${{ inputs.client-id }}
+        private-key: ${{ inputs.private-key }}
+        owner: ${{ steps.repo.outputs.owner }}
+        repositories: ${{ steps.repo.outputs.name }}
+        permission-contents: read
+
+    - id: fetch
+      shell: bash
+      env:
+        GH_TOKEN: ${{ steps.token.outputs.token }}
+        SOURCE_REPO: ${{ inputs.source-repo }}
+        VERSION: ${{ inputs.version }}
+      run: bash "$GITHUB_ACTION_PATH/../../scripts/fetch-release.sh"
+
+    - if: inputs.require-stage-proof == 'true'
+      shell: bash
+      env:
+        GH_TOKEN: ${{ steps.token.outputs.token }}
+        SOURCE_REPO: ${{ inputs.source-repo }}
+        VERSION: ${{ inputs.version }}
+        SOURCE_SHA: ${{ steps.fetch.outputs.source_sha }}
+      run: bash "$GITHUB_ACTION_PATH/../../scripts/check-stage-proof.sh"

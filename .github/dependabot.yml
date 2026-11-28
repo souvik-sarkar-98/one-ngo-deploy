@@ -1,0 +1,12 @@
+version: 2
+
+# Weekly update pull requests for the pinned actions. Each one goes through
+# the "Lint" workflow and a maintainer's review before it can reach main.
+updates:
+  - package-ecosystem: github-actions
+    directories: ['/', '/.github/actions/*']
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ['*']

@@ -1,0 +1,5 @@
+# Workflows here hold the keys to stage and production. Every change to them
+# needs a maintainer's review. Replace the handle with yours before the first push.
+*          @souvik-sarkar-98
+/.github/  @souvik-sarkar-98
+/setup/    @souvik-sarkar-98

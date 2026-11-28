@@ -1,0 +1,7 @@
+# Downloaded and staged release bundles. Never commit them: this repository is public.
+bundle/
+.release/
+.deploy/
+node_modules/
+cleanup-summary.md
+*.pem

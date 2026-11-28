@@ -1,0 +1,2 @@
+# Every script runs on Linux runners; a CRLF line ending breaks bash.
+* text=auto eol=lf

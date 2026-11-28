@@ -1,0 +1,119 @@
+name: Deploy
+
+# Deploys one release of the private source repository (vars.SOURCE_REPO on
+# each environment). Started by that repository's "Release" workflow after a
+# merge, or by hand from the Actions tab here.
+#
+#   target stage   version 1.2.0-develop.N   Cloud Run          no reviewer
+#   target prod    version 1.2.0             App Engine         waits for a reviewer on "prod"
+#
+# This repository is public and holds no application source. The release
+# bundle is downloaded and checked inside the environment job
+# (.github/actions/fetch-release), and stays on that runner: workflow logs,
+# summaries and artifacts here are public.
+#
+# After a successful deploy, the "record" job pushes the tag stage/<version> or
+# prod/<version> here. That is the record of what each environment has run.
+# Production accepts a version only if a stage/ tag covers its source commit.
+
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: 'Environment to deploy to'
+        required: true
+        type: choice
+        options: [stage, prod]
+      version:
+        description: 'Release in the source repository: 1.2.0-develop.N for stage, 1.2.0 for prod'
+        required: true
+        type: string
+
+run-name: Deploy ${{ inputs.version }} to ${{ inputs.target }}
+
+concurrency:
+  group: deploy-request-${{ inputs.target }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  # Inputs reach the shell only through env, never pasted into the script.
+  check:
+    name: Check the request
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - env:
+          TARGET: ${{ inputs.target }}
+          VERSION: ${{ inputs.version }}
+          REF: ${{ github.ref }}
+        run: |
+          set -euo pipefail
+          if [ "$REF" != refs/heads/main ]; then
+            echo "::error::Deploy from main. The environments accept no other branch."
+            exit 1
+          fi
+          case "$TARGET" in
+            stage) pattern='^[0-9]+\.[0-9]+\.[0-9]+-develop\.[0-9]+$'; example=1.2.0-develop.3 ;;
+            prod)  pattern='^[0-9]+\.[0-9]+\.[0-9]+$'; example=1.2.0 ;;
+            *) echo "::error::Unknown target '$TARGET'."; exit 1 ;;
+          esac
+          if ! [[ "$VERSION" =~ $pattern ]]; then
+            echo "::error::'$VERSION' cannot go to $TARGET. Use a version like $example."
+            exit 1
+          fi
+          echo "### Deploy request: \`$VERSION\` to $TARGET" >> "$GITHUB_STEP_SUMMARY"
+
+  stage:
+    name: Stage (Cloud Run)
+    needs: check
+    if: inputs.target == 'stage'
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/deploy-cloudrun.yml
+    with:
+      version: ${{ inputs.version }}
+
+  prod:
+    name: Production (App Engine)
+    needs: check
+    if: inputs.target == 'prod'
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/deploy-gcp.yml
+    with:
+      version: ${{ inputs.version }}
+
+  # Pushes stage/<version> or prod/<version>, only when that deploy succeeded.
+  # Re-deploying a version that already has its tag leaves the tag as it is.
+  record:
+    name: Record the deploy
+    needs: [check, stage, prod]
+    if: always() && needs.check.result == 'success' && (needs.stage.result == 'success' || needs.prod.result == 'success')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - env:
+          TAG: ${{ inputs.target }}/${{ inputs.version }}
+          TARGET: ${{ inputs.target }}
+          VERSION: ${{ inputs.version }}
+          SOURCE_SHA: ${{ needs.stage.outputs.source-sha || needs.prod.outputs.source-sha }}
+        run: |
+          set -euo pipefail
+          git fetch --tags --force --quiet
+          if git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then
+            echo "Tag $TAG already exists; leaving it."
+          else
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git tag -a "$TAG" -m "Deployed $VERSION to $TARGET" -m "Source commit: $SOURCE_SHA" -m "Run: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+            git push origin "refs/tags/$TAG"
+          fi
+          echo "### Recorded: \`$TAG\` (source \`${SOURCE_SHA::10}\`)" >> "$GITHUB_STEP_SUMMARY"
