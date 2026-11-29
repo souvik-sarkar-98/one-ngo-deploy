@@ -10,7 +10,6 @@
 #
 # Optional:
 #   REQUIRED_APPROVALS   approvals a pull request to main needs (default 1; use 0 if you work alone)
-#   READER_APP_CLIENT_ID client ID of the onengo-release-reader GitHub App, stored on both environments
 #
 # Needs the GitHub CLI (gh), signed in as a repository admin.
 #
@@ -71,9 +70,6 @@ environment() {
       -f name=main -f type=branch >/dev/null
   fi
   gh variable set SOURCE_REPO --repo "$DEPLOY_REPO" --env "$name" --body "$SOURCE_REPO"
-  if [ -n "${READER_APP_CLIENT_ID:-}" ]; then
-    gh variable set READER_APP_CLIENT_ID --repo "$DEPLOY_REPO" --env "$name" --body "$READER_APP_CLIENT_ID"
-  fi
 }
 
 branch_policy='{"protected_branches": false, "custom_branch_policies": true}'
@@ -115,7 +111,7 @@ cat <<EOF
 Done. Now set the environment secrets (each command reads the value from the prompt or stdin):
 
   for env in stage prod; do
-    gh secret set READER_APP_PRIVATE_KEY --repo $DEPLOY_REPO --env \$env < onengo-release-reader.private-key.pem
+    gh secret set RELEASE_READ_TOKEN --repo $DEPLOY_REPO --env \$env
     for name in DATABASE_OWNER_URL SYSTEM_DATABASE_URL RUNTIME_DATABASE_URL TOKEN_SECRET ENCRYPTION_KEY \\
                 CONSOLE_DATABASE_URL CONSOLE_RUNTIME_URL CONSOLE_ENCRYPTION_KEY \\
                 CONSOLE_INTERNAL_TOKEN_SECRET CONSOLE_OIDC_CLIENT_SECRET; do

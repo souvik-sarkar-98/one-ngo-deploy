@@ -55,8 +55,7 @@ jobs:
         with:
           version: ${{ inputs.version }}
           source-repo: ${{ vars.SOURCE_REPO }}
-          client-id: ${{ vars.READER_APP_CLIENT_ID }}
-          private-key: ${{ secrets.READER_APP_PRIVATE_KEY }}
+          token: ${{ secrets.RELEASE_READ_TOKEN }}
 
       - name: Stage both images
         run: |

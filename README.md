@@ -86,7 +86,7 @@ for each and note its Client ID.
 | App | Repository permissions | Install on | Key goes to |
 |---|---|---|---|
 | `onengo-release-dispatch` | Actions: Read and write | this repository only | source repository secret `DISPATCH_APP_PRIVATE_KEY` |
-| `onengo-release-reader` | Contents: Read | the source repository only | this repository's `stage` and `prod` environment secret `READER_APP_PRIVATE_KEY` |
+| `onengo-release-reader` | Contents: Read (or fine-grained PAT `RELEASE_READ_TOKEN`) | the source repository only | this repository's `stage` and `prod` environment secret `RELEASE_READ_TOKEN` |
 
 Two Apps rather than one: an App's permissions apply to every repository it is
 installed on, so one App would put a token that can start workflows in the
@@ -104,7 +104,7 @@ each click. In short, set:
   for every outside contributor's workflow run.
 - **Environments:** `stage` and `prod`, both deployable from `main` only; `prod`
   with required reviewers (and self-review blocked when there are two or more).
-  Add the variables `SOURCE_REPO` and `READER_APP_CLIENT_ID` to both.
+  Add the variable `SOURCE_REPO` to both.
 - **Rules, Rulesets:** a ruleset on the default branch with a pull request and
   code-owner review, no force push, no deletion, and the `Lint` check required.
 - **Secrets and variables:** the environment secrets and variables in Step 8 of
@@ -148,7 +148,7 @@ immutable releases if the repository settings offer it.
 2. Here, run `Deploy` with target `stage` and that version. Check the app.
 3. Negative checks (each must fail before any Google Cloud step): a malformed
    version; target `prod` with a version that has no `stage/` tag; the
-   `READER_APP_PRIVATE_KEY` removed from `stage`.
+   `RELEASE_READ_TOKEN` removed from `stage`.
 4. Set `DEPLOY_DISPATCH` to `true` (or delete it) in the source repository and
    merge again to see the automatic dispatch.
 5. Merge `develop` into `main` (merge commit or fast-forward). Approve the
