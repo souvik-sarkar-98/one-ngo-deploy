@@ -1,0 +1,19 @@
+name: Authenticate to Google Cloud
+description: Signs in with Workload Identity Federation and puts gcloud on PATH.
+
+inputs:
+  workload-identity-provider:
+    description: 'Workload Identity provider resource name'
+    required: true
+  service-account:
+    description: 'Service account that deploys'
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - uses: google-github-actions/auth@7b53cdc2a387814ed14eec026287aac689ae8c9b # v2.1.9
+      with:
+        workload_identity_provider: ${{ inputs.workload-identity-provider }}
+        service_account: ${{ inputs.service-account }}
+    - uses: google-github-actions/setup-gcloud@e427ad8a34f8676edf47cf7d7925499adf3eb74f # v2.2.1

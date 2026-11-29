@@ -3,7 +3,7 @@
 # Deletes stale files from the App Engine staging bucket.
 # Used by .github/workflows/cleanup.yml.
 #
-# Required environment:
+# Required variables:
 #   GCP_PROJECT_ID  Target project.
 #   STALE_DAYS      Age threshold in days.
 #   DRY_RUN         "true" reports without deleting.

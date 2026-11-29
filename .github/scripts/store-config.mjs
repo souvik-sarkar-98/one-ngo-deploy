@@ -1,9 +1,9 @@
-// Stores one service's production settings as a JSON secret in Google Secret Manager, for the bootstrap to read.
+// Stores one service's settings as a JSON secret in Google Secret Manager, for the bootstrap to read.
 //
 //   PROJECT, SECRET_ID, RUNTIME_SA       the project, the secret, and the service account that may read it
 //   CONFIG_NAMES                         comma-separated setting names that must be set, e.g. TOKEN_SECRET,ENCRYPTION_KEY
 //   CONFIG_OPTIONAL                      comma-separated names stored only when they are set
-//   <each name>                          its value, passed in the environment from a GitHub secret
+//   <each name>                          its value, passed in from the caller
 //
 // Values are never printed and never put on a command line: the JSON goes to gcloud on stdin. Nothing is
 // written when a required value is empty. The two newest versions are kept, so a bad write can be reverted.

@@ -2,12 +2,12 @@
 #
 # Prunes old App Engine versions. Used by .github/workflows/cleanup.yml.
 #
-# A version is deleted only when it carries no traffic and falls outside the
-# newest KEEP_VERSIONS. A version whose traffic split cannot be read is kept.
+# A version is deleted when it carries no traffic. The version that is serving
+# stays, and so does one whose traffic split cannot be read. If every version
+# reports no traffic, the newest is kept so the service is not removed.
 #
-# Required environment:
+# Required variables:
 #   GCP_PROJECT_ID  Target project.
-#   KEEP_VERSIONS   Newest versions retained per service, traffic or not.
 #   DRY_RUN         "true" reports without deleting.
 #   TARGET_ENV      Name used in the report heading.
 #
@@ -53,12 +53,17 @@ while IFS= read -r SERVICE; do
       KEPT=$(( KEPT + 1 ))
     elif [[ ! "$SPLIT" =~ ^0(\.0+)?$ ]]; then
       KEPT=$(( KEPT + 1 ))
-    elif (( POSITION <= KEEP_VERSIONS )); then
-      KEPT=$(( KEPT + 1 ))
     else
       TO_DELETE+=("$VID")
     fi
   done <<< "$VERSIONS"
+
+  # Newest first. Never remove the last copy of a service.
+  if (( POSITION > 0 && ${#TO_DELETE[@]} == POSITION )); then
+    echo "::warning::Every version of $SERVICE reports no traffic. Keeping the newest, ${TO_DELETE[0]}."
+    KEPT=$(( KEPT + 1 ))
+    TO_DELETE=("${TO_DELETE[@]:1}")
+  fi
 
   if [[ ${#TO_DELETE[@]} -eq 0 ]]; then
     echo "| $SERVICE | No versions to prune (${KEPT} kept) |" >> cleanup-summary.md

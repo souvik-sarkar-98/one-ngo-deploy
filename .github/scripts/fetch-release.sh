@@ -63,8 +63,12 @@ SOURCE_SHA="$sha" node -e '
     console.error(`::error::bundle/manifest.json says ${m.version} at ${m.commit}; the tag says ${process.env.VERSION} at ${process.env.SOURCE_SHA}.`);
     process.exit(1);
   }
-  const needed = ["main/package.json", "main/app.yaml", "main/cron.yaml", "main/dist/bootstrap.js", "main/dist/deploy.js",
-                  "console/package.json", "console/app.yaml", "console/dist/bootstrap.js"];
+  // Everything the deploy steps read: the stagers (dist/package.json, dist/server.js for the Cloud Run image),
+  // the migration (dist/deploy.js) and the App Engine manifests.
+  const needed = ["main/package.json", "main/app.yaml", "main/cron.yaml",
+                  "main/dist/package.json", "main/dist/server.js", "main/dist/bootstrap.js", "main/dist/deploy.js",
+                  "console/package.json", "console/app.yaml",
+                  "console/dist/package.json", "console/dist/server.js", "console/dist/bootstrap.js"];
   const missing = needed.filter((path) => !existsSync(`bundle/${path}`));
   if (missing.length > 0) {
     console.error(`::error::The bundle is missing ${missing.join(", ")}.`);

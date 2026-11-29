@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Stores stage secret values in Secret Manager and lets the matching runtime
-# service account read them. Values come from the environment and are not printed.
+# Stores secret values in Secret Manager and lets the matching runtime
+# service account read them. Values come from the caller and are not printed.
 #
 # Required: PROJECT, MAIN_RUNTIME_SA, CONSOLE_RUNTIME_SA, and every value named below.
 
@@ -9,7 +9,7 @@ set -euo pipefail
 put() {
   local id="$1" value="$2" sa="$3"
   if [[ -z "$value" ]]; then
-    echo "::error::A stage secret value is empty: $id"
+    echo "::error::A secret value is empty: $id"
     exit 1
   fi
   if gcloud secrets describe "$id" --project "$PROJECT" >/dev/null 2>&1; then
@@ -34,4 +34,10 @@ put ngo-console-database-url "$CONSOLE_DATABASE_URL" "$CONSOLE_RUNTIME_SA"
 put ngo-console-runtime-url "$CONSOLE_RUNTIME_URL" "$CONSOLE_RUNTIME_SA"
 put ngo-console-encryption-key "$CONSOLE_ENCRYPTION_KEY" "$CONSOLE_RUNTIME_SA"
 put ngo-console-internal-token-secret "$CONSOLE_INTERNAL_TOKEN_SECRET" "$CONSOLE_RUNTIME_SA"
-put ngo-console-oidc-client-secret "$CONSOLE_OIDC_CLIENT_SECRET" "$CONSOLE_RUNTIME_SA"
+# Optional, as on App Engine. When it is not set nothing is stored, and the deploy
+# does not mount it (see "Deploy new revisions without traffic").
+if [[ -n "${CONSOLE_OIDC_CLIENT_SECRET:-}" ]]; then
+  put ngo-console-oidc-client-secret "$CONSOLE_OIDC_CLIENT_SECRET" "$CONSOLE_RUNTIME_SA"
+else
+  echo "::notice::CONSOLE_OIDC_CLIENT_SECRET is not set; the console starts without it."
+fi

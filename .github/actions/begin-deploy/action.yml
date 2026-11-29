@@ -1,0 +1,56 @@
+name: Begin deploy
+description: >
+  Checks the environment name and downloads the release bundle. Stops before
+  any Google Cloud call, so a bad name or a bad release changes nothing outside
+  the runner. Sign-in is a separate step, after each pipeline has prepared its
+  own files.
+
+inputs:
+  environment:
+    description: 'GitHub environment name, for example stage or prod'
+    required: true
+  version:
+    description: 'Release version, for example 1.2.0 or 1.2.0-develop.3'
+    required: true
+  source-repo:
+    description: '<owner>/<name> of the private source repository'
+    required: true
+  token:
+    description: 'Fine-grained access token with read access to the source repository'
+    required: true
+  require-stage-proof:
+    description: 'Fail unless a stage/ tag in this repository covers the release'
+    required: false
+    default: 'false'
+
+outputs:
+  source-sha:
+    description: 'Commit the release was built from'
+    value: ${{ steps.fetch.outputs.source-sha }}
+
+runs:
+  using: composite
+  steps:
+    # The caller checks this repository out first: a local action cannot be
+    # loaded from a workspace that has no files yet.
+    - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      with:
+        node-version: 22
+
+    - shell: bash
+      env:
+        ENVIRONMENT: ${{ inputs.environment }}
+      run: |
+        set -euo pipefail
+        if ! [[ "$ENVIRONMENT" =~ ^[a-z][a-z0-9-]{0,39}$ ]]; then
+          echo "::error::'$ENVIRONMENT' is not a valid environment name."
+          exit 1
+        fi
+
+    - id: fetch
+      uses: ./.github/actions/fetch-release
+      with:
+        version: ${{ inputs.version }}
+        source-repo: ${{ inputs.source-repo }}
+        token: ${{ inputs.token }}
+        require-stage-proof: ${{ inputs.require-stage-proof }}

@@ -15,6 +15,7 @@ name: Deploy
 # After a successful deploy, the "record" job pushes the tag stage/<version> or
 # prod/<version> here. That is the record of what each environment has run.
 # Production accepts a version only if a stage/ tag covers its source commit.
+# Cleanup then deletes copies that are not serving. It does not gate the tag.
 
 on:
   workflow_dispatch:
@@ -73,8 +74,9 @@ jobs:
     permissions:
       contents: read
       id-token: write
-    uses: ./.github/workflows/deploy-cloudrun.yml
+    uses: ./.github/workflows/wc-reusable-deploy-cloudrun.yml
     with:
+      environment: ${{ inputs.target }}
       version: ${{ inputs.version }}
     secrets: inherit
 
@@ -85,9 +87,26 @@ jobs:
     permissions:
       contents: read
       id-token: write
-    uses: ./.github/workflows/deploy-gcp.yml
+    uses: ./.github/workflows/wc-reusable-deploy-gcp.yml
     with:
+      environment: ${{ inputs.target }}
       version: ${{ inputs.version }}
+      require_stage_proof: true
+    secrets: inherit
+
+  # Deletes copies that are not serving. A failure here does not block the tag:
+  # record does not need this job. The environment's reviewers may be asked again.
+  cleanup:
+    name: Clean up after deploy
+    needs: [check, stage, prod]
+    if: always() && needs.check.result == 'success' && (needs.stage.result == 'success' || needs.prod.result == 'success')
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/wc-reusable-cleanup.yml
+    with:
+      environment: ${{ inputs.target }}
+      dry_run: false
     secrets: inherit
 
   # Pushes stage/<version> or prod/<version>, only when that deploy succeeded.

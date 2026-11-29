@@ -5,23 +5,33 @@
 //   - No workflow runs on pull_request_target or workflow_run: those run with
 //     this repository's secrets on behalf of code nobody has reviewed.
 //   - Every workflow that reads a secret runs its jobs in an environment, so the
-//     secret is scoped to stage or prod and gated by that environment's rules.
+//     secret is scoped to that environment and gated by its rules.
 //     This repository has no repository-level secrets.
 //   - Release bundles never leave the runner: no workflow uploads bundle/ or
 //     .release/ as an artifact, because artifacts here are public.
-//   - The production workflow writes no secret into an App Engine placeholder.
+//   - The App Engine workflow writes no secret into an App Engine placeholder.
 //     Secret values go to Secret Manager, never into app.yaml.
 //   - Every third-party action is pinned to a full commit SHA.
+//   - A workflow_call file is named wc-reusable-*.yml and its name starts with
+//     [WC_Reusable]. Other workflows do not use that prefix.
 
-import { readdir, readFile } from 'node:fs/promises';
+import { readdir, readFile, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 
-const files = [];
-for (const dir of ['.github/workflows', '.github/actions/fetch-release']) {
+async function yamlFiles(dir) {
+  const found = [];
   for (const name of await readdir(dir)) {
-    if (/\.ya?ml$/.test(name)) files.push(join(dir, name).replaceAll('\\', '/'));
+    const path = join(dir, name).replaceAll('\\', '/');
+    if ((await stat(path)).isDirectory()) found.push(...await yamlFiles(path));
+    else if (/\.ya?ml$/.test(name)) found.push(path);
   }
+  return found;
 }
+
+const files = [
+  ...await yamlFiles('.github/workflows'),
+  ...await yamlFiles('.github/actions'),
+];
 
 const problems = [];
 for (const file of files) {
@@ -40,14 +50,24 @@ for (const file of files) {
   }
   for (const m of code.matchAll(/uses:\s*([^\s#]+)/g)) {
     const ref = m[1];
-    if (ref.startsWith('./') || ref.startsWith('docker://')) continue;
+    if (ref.startsWith('./') || ref.startsWith('../') || ref.startsWith('docker://')) continue;
     if (!/@[0-9a-f]{40}$/.test(ref)) problems.push(`${file}: ${ref} is not pinned to a commit SHA.`);
+  }
+
+  if (file.startsWith('.github/workflows/')) {
+    const base = file.slice('.github/workflows/'.length);
+    const reusable = /^\s*workflow_call\s*:/m.test(code);
+    const prefixed = base.startsWith('wc-reusable-');
+    const titled = /^name:\s*['"]\[WC_Reusable\]/m.test(text);
+    if (reusable && !prefixed) problems.push(`${file}: a reusable workflow must be named wc-reusable-*.yml.`);
+    if (reusable && !titled) problems.push(`${file}: a reusable workflow name must start with [WC_Reusable].`);
+    if (prefixed && !reusable) problems.push(`${file}: wc-reusable- is only for workflow_call workflows.`);
   }
 }
 
-const prod = await readFile('.github/workflows/deploy-gcp.yml', 'utf8');
-if (/REPLACE_WITH_(?:CONSOLE_)?(?:SYSTEM|RUNTIME|ENCRYPTION|TOKEN|INTERNAL|OIDC_CLIENT_SECRET)/.test(prod)) {
-  problems.push('.github/workflows/deploy-gcp.yml: fills a secret into an App Engine placeholder. Store it in Secret Manager instead.');
+const appEngine = await readFile('.github/workflows/wc-reusable-deploy-gcp.yml', 'utf8');
+if (/REPLACE_WITH_(?:CONSOLE_)?(?:SYSTEM|RUNTIME|ENCRYPTION|TOKEN|INTERNAL|OIDC_CLIENT_SECRET)/.test(appEngine)) {
+  problems.push('.github/workflows/wc-reusable-deploy-gcp.yml: fills a secret into an App Engine placeholder. Store it in Secret Manager instead.');
 }
 
 if (problems.length > 0) {

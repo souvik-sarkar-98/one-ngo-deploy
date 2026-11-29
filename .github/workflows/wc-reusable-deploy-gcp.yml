@@ -1,14 +1,17 @@
-name: Deploy GCP App Engine (production)
+name: '[WC_Reusable] Deploy GCP App Engine'
 
-# Called by deploy.yml for target prod. It is not started on its own.
+# Called by deploy.yml, or by another workflow. The GitHub environment is an
+# input (stage, prod, or any other environment on this repository). That
+# environment supplies the GCP project, identity, secrets, and reviewers.
+# This workflow does not choose an environment of its own.
 #
 # Order, and what each stage protects:
-#   0. Wait for approval (GitHub environment "prod" required reviewers). The job
+#   0. Wait for approval when that environment has required reviewers. The job
 #      does not start until a reviewer approves.
 #   1. Fetch the release bundle from the source repository and check it: made by
-#      its release workflow, sha256 intact, manifest matches the tag, and a
-#      stage/ tag here covers its source commit (it has been through stage).
-#      Nothing is built here.
+#      its release workflow, sha256 intact, manifest matches the tag. When
+#      require_stage_proof is set, a stage/ tag here must cover its source
+#      commit. Nothing is built here.
 #   2. Fill the non-secret app.yaml placeholders. Secret values are never written
 #      to app.yaml: they go to Secret Manager (step 3b), and each service's
 #      bootstrap reads them at start-up. A missing value stops here, before
@@ -26,17 +29,26 @@ name: Deploy GCP App Engine (production)
 on:
   workflow_call:
     inputs:
+      environment:
+        description: 'GitHub environment to deploy to, for example stage or prod'
+        required: true
+        type: string
       version:
         description: 'Release version being deployed, for example 1.2.0'
         required: true
         type: string
+      require_stage_proof:
+        description: 'Fail unless a stage/ tag in this repository covers the release'
+        required: false
+        type: boolean
+        default: false
     outputs:
       source-sha:
         description: 'Commit the release was built from'
         value: ${{ jobs.deploy.outputs.source_sha }}
 
 concurrency:
-  group: deploy-prod
+  group: deploy-${{ inputs.environment }}
   cancel-in-progress: false
 
 permissions:
@@ -45,28 +57,29 @@ permissions:
 
 jobs:
   deploy:
-    name: Deploy to production
+    name: Deploy to ${{ inputs.environment }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
-    environment: prod
+    environment: ${{ inputs.environment }}
     outputs:
       source_sha: ${{ steps.release.outputs.source-sha }}
     env:
+      ENVIRONMENT: ${{ inputs.environment }}
       PROJECT: ${{ vars.GCP_PROJECT_ID }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          node-version: 22
+          persist-credentials: false
 
       - id: release
         name: Fetch and check the release
-        uses: ./.github/actions/fetch-release
+        uses: ./.github/actions/begin-deploy
         with:
+          environment: ${{ inputs.environment }}
           version: ${{ inputs.version }}
           source-repo: ${{ vars.SOURCE_REPO }}
           token: ${{ secrets.RELEASE_READ_TOKEN }}
-          require-stage-proof: 'true'
+          require-stage-proof: ${{ inputs.require_stage_proof && 'true' || 'false' }}
 
       # One version name per run. Re-running the same release gets a new name, so
       # a deploy can never overwrite the version that is serving traffic.
@@ -91,11 +104,11 @@ jobs:
           REPLACE_WITH_CONSOLE_IAP_AUDIENCE: ${{ vars.CONSOLE_IAP_AUDIENCE }}
         run: node .github/scripts/stage-app-engine.mjs bundle/console .deploy/console
 
-      - uses: google-github-actions/auth@7b53cdc2a387814ed14eec026287aac689ae8c9b # v2.1.9
+      - name: Sign in to Google Cloud
+        uses: ./.github/actions/google-auth
         with:
-          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
-          service_account: ${{ vars.GCP_SERVICE_ACCOUNT }}
-      - uses: google-github-actions/setup-gcloud@e427ad8a34f8676edf47cf7d7925499adf3eb74f # v2.2.1
+          workload-identity-provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service-account: ${{ vars.GCP_SERVICE_ACCOUNT }}
 
       - name: Require an existing App Engine app
         run: |
@@ -119,31 +132,31 @@ jobs:
       # Runs once per release, with the owner login. Old code keeps serving while
       # the schema moves, so every migration must work with the previous release.
       - name: Migrate the database
-        working-directory: bundle/main
-        env:
-          DATABASE_OWNER_URL: ${{ secrets.DATABASE_OWNER_URL }}
-        run: |
-          npm install --omit=dev --no-audit --no-fund
-          node --enable-source-maps dist/deploy.js
+        uses: ./.github/actions/migrate-database
+        with:
+          database-owner-url: ${{ secrets.DATABASE_OWNER_URL }}
+          db-ca-cert: ${{ secrets.DB_CA_CERT }}
 
       # Secret values go from GitHub secrets to Secret Manager, never into app.yaml. Each service's
-      # bootstrap reads its own secret at start-up. The new versions read the newest values, so this
-      # runs before the deploy. The previous versions keep their own copies until they are deleted.
+      # bootstrap reads its own secret at start-up. The ids are ngo-<environment>-config and
+      # ngo-console-<environment>-config, so a prod deploy still writes ngo-prod-config. The new
+      # versions read the newest values, so this runs before the deploy. The previous versions keep
+      # their own copies until they are deleted.
       - name: Store the main service settings in Secret Manager
         env:
           RUNTIME_SA: ${{ vars.SERVICE_ACCOUNT }}
-          SECRET_ID: ngo-prod-config
+          SECRET_ID: ngo-${{ inputs.environment }}-config
           CONFIG_NAMES: DATABASE_SYSTEM_URL,DATABASE_RUNTIME_URL,TOKEN_SECRET,ENCRYPTION_KEY
           DATABASE_SYSTEM_URL: ${{ secrets.SYSTEM_DATABASE_URL }}
           DATABASE_RUNTIME_URL: ${{ secrets.RUNTIME_DATABASE_URL }}
           TOKEN_SECRET: ${{ secrets.TOKEN_SECRET }}
           ENCRYPTION_KEY: ${{ secrets.ENCRYPTION_KEY }}
-        run: node .github/scripts/store-prod-config.mjs
+        run: node .github/scripts/store-config.mjs
 
       - name: Store the console settings in Secret Manager
         env:
           RUNTIME_SA: ${{ vars.CONSOLE_SERVICE_ACCOUNT }}
-          SECRET_ID: ngo-console-prod-config
+          SECRET_ID: ngo-console-${{ inputs.environment }}-config
           CONFIG_NAMES: OPERATOR_DATABASE_URL,OPERATOR_RUNTIME_URL,OPERATOR_ENCRYPTION_KEY,ENCRYPTION_KEY,OPERATOR_INTERNAL_TOKEN_SECRET
           CONFIG_OPTIONAL: OPERATOR_OIDC_CLIENT_SECRET
           OPERATOR_DATABASE_URL: ${{ secrets.CONSOLE_DATABASE_URL }}
@@ -152,7 +165,7 @@ jobs:
           ENCRYPTION_KEY: ${{ secrets.ENCRYPTION_KEY }}
           OPERATOR_INTERNAL_TOKEN_SECRET: ${{ secrets.CONSOLE_INTERNAL_TOKEN_SECRET }}
           OPERATOR_OIDC_CLIENT_SECRET: ${{ secrets.CONSOLE_OIDC_CLIENT_SECRET }}
-        run: node .github/scripts/store-prod-config.mjs
+        run: node .github/scripts/store-config.mjs
 
       - name: Deploy the new versions without traffic
         run: |
@@ -217,10 +230,10 @@ jobs:
           SOURCE_SHA: ${{ steps.release.outputs.source-sha }}
         run: |
           {
-            echo "### Production deploy"
+            echo "### App Engine deploy ($ENVIRONMENT)"
             echo "- Release version: \`${{ inputs.version }}\` (source commit \`${SOURCE_SHA::10}\`)"
             echo "- App Engine version: \`$VERSION\`"
             echo "- Previous main version: \`${PREVIOUS_MAIN:-none}\`"
             echo "- Previous console version: \`${PREVIOUS_CONSOLE:-none}\`"
-            echo "- To go back later, run the Rollback workflow (target prod) with the two previous version names."
+            echo "- To go back, run Deploy for $ENVIRONMENT with the previous release version. The database is not rolled back."
           } >> "$GITHUB_STEP_SUMMARY"

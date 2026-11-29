@@ -8,7 +8,7 @@ built bundle from the source repository's Releases, checks it, and deploys it.
 | | Source repository (private) | This repository (public) |
 |---|---|---|
 | Holds | Code, tests, docs | Deploy workflows and scripts |
-| Runs | CI on pull requests, `Release` on merge, browser tests | `Deploy`, `Rollback`, `Cleanup`, `Lint` |
+| Runs | CI on pull requests, `Release` on merge, browser tests | `Deploy`, `Cleanup`, `Lint` |
 | Talks to GCP | Never | Through Workload Identity Federation, per environment |
 | Secrets | GitHub App key to start deploys, browser-test password | Environment secrets for `stage` and `prod` |
 
@@ -38,9 +38,8 @@ built bundle from the source repository's Releases, checks it, and deploys it.
 - **Deploy by hand**: Actions, then `Deploy`, then "Run workflow" on `main`,
   then choose the target and type a published version. Re-deploying a version
   gets fresh App Engine versions or Cloud Run revisions; the tag is left as is.
-- **Roll back**: Actions, then `Rollback`, with the previous version or revision
-  names from the deploy summary. The database is not rolled back.
-- **Clean up production**: Actions, then `Cleanup`. Dry run is on by default.
+- **Go back to an earlier release**: run `Deploy` again with that version. The database is not rolled back, so the earlier release must work with the current schema.
+- **Clean up**: a successful deploy deletes copies that are not serving, and untagged images no Cloud Run revision uses. To preview first, Actions, then `Cleanup`. Dry run is ticked until you clear it.
 - **Browser tests**: run `Browser tests` in the source repository.
 
 Everything here is public: logs, step summaries, artifacts and tags. Secrets
@@ -152,7 +151,7 @@ immutable releases if the repository settings offer it.
 4. Set `DEPLOY_DISPATCH` to `true` (or delete it) in the source repository and
    merge again to see the automatic dispatch.
 5. Merge `develop` into `main` (merge commit or fast-forward). Approve the
-   `prod` run here. Then try `Rollback` with the previous versions, and
+   `prod` run here. Then deploy that same version again, and run
    `Cleanup` as a dry run.
 
 ### 7. Retire the old path
@@ -166,15 +165,15 @@ immutable releases if the repository settings offer it.
 | Path | What it does |
 |---|---|
 | `.github/workflows/deploy.yml` | Entry point: checks the request, runs stage or prod, records the tag |
-| `.github/workflows/deploy-cloudrun.yml` | Stage on Cloud Run |
-| `.github/workflows/deploy-gcp.yml` | Production on App Engine |
-| `.github/workflows/rollback.yml` | Moves traffic back to named versions |
-| `.github/workflows/cleanup.yml` | Prunes old App Engine versions, staging files, untagged images |
+| `.github/workflows/wc-reusable-deploy-cloudrun.yml` | Cloud Run deploy for the environment it is given |
+| `.github/workflows/wc-reusable-deploy-gcp.yml` | App Engine deploy for the environment it is given |
+| `.github/workflows/cleanup.yml` | Hand run of cleanup. Dry run until you clear it |
+| `.github/workflows/wc-reusable-cleanup.yml` | Deletes versions and revisions that are not serving. Deploy calls this after success |
 | `.github/workflows/lint.yml` | actionlint, shellcheck, and this repository's rules |
 | `.github/actions/fetch-release/` | Downloads and checks a release bundle |
 | `.github/scripts/fetch-release.sh` | The checks themselves |
 | `.github/scripts/check-stage-proof.sh` | Production only: has this been through stage? |
 | `.github/scripts/check-workflows.mjs` | No `pull_request_target`, secrets only in environments, pinned actions, no bundle artifacts |
-| `.github/scripts/stage-*.mjs`, `store-prod-config.mjs`, `sync-stage-secrets.sh`, `smoke-test.mjs`, `gcp-cleanup-*.sh` | Moved unchanged from the source repository |
+| `.github/scripts/stage-*.mjs`, `store-config.mjs`, `sync-secrets.sh`, `smoke-test.mjs`, `gcp-cleanup-*.sh` | Prepare a deploy, store secrets, smoke-test, and clean up |
 | `setup/github-settings.sh` | Optional shortcut for step 3 (needs the GitHub CLI). The guide does the same by clicking, so you do not need it |
 | `setup/gcp-wif.sh` | Workload Identity Federation trust for this repository |
