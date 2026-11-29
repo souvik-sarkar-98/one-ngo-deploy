@@ -4,8 +4,8 @@ description: >
   The bundle must already be unpacked at bundle/main.
 
 inputs:
-  database-owner-url:
-    description: 'Owner connection string for this environment'
+  owner-database-url:
+    description: 'Owner connection string for this environment, passed as OWNER_DATABASE_URL'
     required: true
   db-ca-cert:
     description: 'CA certificate for the database connection, passed as DB_CA_CERT'
@@ -17,7 +17,7 @@ runs:
     - shell: bash
       working-directory: bundle/main
       env:
-        DATABASE_OWNER_URL: ${{ inputs.database-owner-url }}
+        OWNER_DATABASE_URL: ${{ inputs.owner-database-url }}
         DB_CA_CERT: ${{ inputs.db-ca-cert }}
       run: |
         npm install --omit=dev --no-audit --no-fund

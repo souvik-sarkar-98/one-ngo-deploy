@@ -30,8 +30,8 @@ put ngo-encryption-key "$ENCRYPTION_KEY" "$MAIN_RUNTIME_SA"
 gcloud secrets add-iam-policy-binding ngo-encryption-key --project "$PROJECT" \
   --member="serviceAccount:${CONSOLE_RUNTIME_SA}" --role=roles/secretmanager.secretAccessor --quiet >/dev/null
 put ngo-tick-secret "$TICK_SECRET" "$MAIN_RUNTIME_SA"
-put ngo-console-database-url "$CONSOLE_DATABASE_URL" "$CONSOLE_RUNTIME_SA"
-put ngo-console-runtime-url "$CONSOLE_RUNTIME_URL" "$CONSOLE_RUNTIME_SA"
+put ngo-console-database-url "$CONSOLE_SYSTEM_DATABASE_URL" "$CONSOLE_RUNTIME_SA"
+put ngo-console-runtime-url "$CONSOLE_RUNTIME_DATABASE_URL" "$CONSOLE_RUNTIME_SA"
 put ngo-console-encryption-key "$CONSOLE_ENCRYPTION_KEY" "$CONSOLE_RUNTIME_SA"
 put ngo-console-internal-token-secret "$CONSOLE_INTERNAL_TOKEN_SECRET" "$CONSOLE_RUNTIME_SA"
 # Optional, as on App Engine. When it is not set nothing is stored, and the deploy

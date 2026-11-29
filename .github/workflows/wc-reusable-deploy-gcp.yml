@@ -81,6 +81,9 @@ jobs:
           token: ${{ secrets.RELEASE_READ_TOKEN }}
           require-stage-proof: ${{ inputs.require_stage_proof && 'true' || 'false' }}
 
+      - name: Refuse retired variable names
+        run: bash .github/scripts/check-retired-names.sh .github bundle/main/app.yaml bundle/console/app.yaml
+
       # One version name per run. Re-running the same release gets a new name, so
       # a deploy can never overwrite the version that is serving traffic.
       - name: Name this release
@@ -134,7 +137,7 @@ jobs:
       - name: Migrate the database
         uses: ./.github/actions/migrate-database
         with:
-          database-owner-url: ${{ secrets.DATABASE_OWNER_URL }}
+          owner-database-url: ${{ secrets.OWNER_DATABASE_URL }}
           db-ca-cert: ${{ secrets.DB_CA_CERT }}
 
       # Secret values go from GitHub secrets to Secret Manager, never into app.yaml. Each service's
@@ -146,9 +149,9 @@ jobs:
         env:
           RUNTIME_SA: ${{ vars.SERVICE_ACCOUNT }}
           SECRET_ID: ngo-${{ inputs.environment }}-config
-          CONFIG_NAMES: DATABASE_SYSTEM_URL,DATABASE_RUNTIME_URL,TOKEN_SECRET,ENCRYPTION_KEY
-          DATABASE_SYSTEM_URL: ${{ secrets.SYSTEM_DATABASE_URL }}
-          DATABASE_RUNTIME_URL: ${{ secrets.RUNTIME_DATABASE_URL }}
+          CONFIG_NAMES: SYSTEM_DATABASE_URL,RUNTIME_DATABASE_URL,TOKEN_SECRET,ENCRYPTION_KEY
+          SYSTEM_DATABASE_URL: ${{ secrets.SYSTEM_DATABASE_URL }}
+          RUNTIME_DATABASE_URL: ${{ secrets.RUNTIME_DATABASE_URL }}
           TOKEN_SECRET: ${{ secrets.TOKEN_SECRET }}
           ENCRYPTION_KEY: ${{ secrets.ENCRYPTION_KEY }}
         run: node .github/scripts/store-config.mjs
@@ -157,14 +160,14 @@ jobs:
         env:
           RUNTIME_SA: ${{ vars.CONSOLE_SERVICE_ACCOUNT }}
           SECRET_ID: ngo-console-${{ inputs.environment }}-config
-          CONFIG_NAMES: OPERATOR_DATABASE_URL,OPERATOR_RUNTIME_URL,OPERATOR_ENCRYPTION_KEY,ENCRYPTION_KEY,OPERATOR_INTERNAL_TOKEN_SECRET
-          CONFIG_OPTIONAL: OPERATOR_OIDC_CLIENT_SECRET
-          OPERATOR_DATABASE_URL: ${{ secrets.CONSOLE_DATABASE_URL }}
-          OPERATOR_RUNTIME_URL: ${{ secrets.CONSOLE_RUNTIME_URL }}
-          OPERATOR_ENCRYPTION_KEY: ${{ secrets.CONSOLE_ENCRYPTION_KEY }}
+          CONFIG_NAMES: CONSOLE_SYSTEM_DATABASE_URL,CONSOLE_RUNTIME_DATABASE_URL,CONSOLE_ENCRYPTION_KEY,ENCRYPTION_KEY,CONSOLE_INTERNAL_TOKEN_SECRET
+          CONFIG_OPTIONAL: CONSOLE_OIDC_CLIENT_SECRET
+          CONSOLE_SYSTEM_DATABASE_URL: ${{ secrets.CONSOLE_SYSTEM_DATABASE_URL }}
+          CONSOLE_RUNTIME_DATABASE_URL: ${{ secrets.CONSOLE_RUNTIME_DATABASE_URL }}
+          CONSOLE_ENCRYPTION_KEY: ${{ secrets.CONSOLE_ENCRYPTION_KEY }}
           ENCRYPTION_KEY: ${{ secrets.ENCRYPTION_KEY }}
-          OPERATOR_INTERNAL_TOKEN_SECRET: ${{ secrets.CONSOLE_INTERNAL_TOKEN_SECRET }}
-          OPERATOR_OIDC_CLIENT_SECRET: ${{ secrets.CONSOLE_OIDC_CLIENT_SECRET }}
+          CONSOLE_INTERNAL_TOKEN_SECRET: ${{ secrets.CONSOLE_INTERNAL_TOKEN_SECRET }}
+          CONSOLE_OIDC_CLIENT_SECRET: ${{ secrets.CONSOLE_OIDC_CLIENT_SECRET }}
         run: node .github/scripts/store-config.mjs
 
       - name: Deploy the new versions without traffic
