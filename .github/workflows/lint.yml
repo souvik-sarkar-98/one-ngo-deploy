@@ -31,3 +31,5 @@ jobs:
         run: shellcheck --severity=warning .github/scripts/*.sh setup/*.sh
       - name: Repository rules
         run: node .github/scripts/check-workflows.mjs
+      - name: Retired variable names
+        run: bash .github/scripts/check-retired-names.sh

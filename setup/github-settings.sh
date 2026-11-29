@@ -112,8 +112,8 @@ Done. Now set the environment secrets (each command reads the value from the pro
 
   for env in stage prod; do
     gh secret set RELEASE_READ_TOKEN --repo $DEPLOY_REPO --env \$env
-    for name in DATABASE_OWNER_URL DB_CA_CERT SYSTEM_DATABASE_URL RUNTIME_DATABASE_URL TOKEN_SECRET ENCRYPTION_KEY \\
-                CONSOLE_DATABASE_URL CONSOLE_RUNTIME_URL CONSOLE_ENCRYPTION_KEY \\
+    for name in OWNER_DATABASE_URL DB_CA_CERT SYSTEM_DATABASE_URL RUNTIME_DATABASE_URL TOKEN_SECRET ENCRYPTION_KEY \\
+                CONSOLE_SYSTEM_DATABASE_URL CONSOLE_RUNTIME_DATABASE_URL CONSOLE_ENCRYPTION_KEY \\
                 CONSOLE_INTERNAL_TOKEN_SECRET CONSOLE_OIDC_CLIENT_SECRET; do
       gh secret set \$name --repo $DEPLOY_REPO --env \$env
     done

@@ -85,6 +85,9 @@ jobs:
           source-repo: ${{ vars.SOURCE_REPO }}
           token: ${{ secrets.RELEASE_READ_TOKEN }}
 
+      - name: Refuse retired variable names
+        run: bash .github/scripts/check-retired-names.sh .github bundle/main/app.yaml bundle/console/app.yaml
+
       - name: Stage both images
         run: |
           node .github/scripts/stage-cloud-run.mjs bundle/main .deploy/main
@@ -100,7 +103,7 @@ jobs:
       - name: Migrate the database
         uses: ./.github/actions/migrate-database
         with:
-          database-owner-url: ${{ secrets.DATABASE_OWNER_URL }}
+          owner-database-url: ${{ secrets.OWNER_DATABASE_URL }}
           db-ca-cert: ${{ secrets.DB_CA_CERT }}
 
       - name: Store secrets in Secret Manager
@@ -112,8 +115,8 @@ jobs:
           TOKEN_SECRET: ${{ secrets.TOKEN_SECRET }}
           ENCRYPTION_KEY: ${{ secrets.ENCRYPTION_KEY }}
           TICK_SECRET: ${{ secrets.TICK_SECRET }}
-          CONSOLE_DATABASE_URL: ${{ secrets.CONSOLE_DATABASE_URL }}
-          CONSOLE_RUNTIME_URL: ${{ secrets.CONSOLE_RUNTIME_URL }}
+          CONSOLE_SYSTEM_DATABASE_URL: ${{ secrets.CONSOLE_SYSTEM_DATABASE_URL }}
+          CONSOLE_RUNTIME_DATABASE_URL: ${{ secrets.CONSOLE_RUNTIME_DATABASE_URL }}
           CONSOLE_ENCRYPTION_KEY: ${{ secrets.CONSOLE_ENCRYPTION_KEY }}
           CONSOLE_INTERNAL_TOKEN_SECRET: ${{ secrets.CONSOLE_INTERNAL_TOKEN_SECRET }}
           CONSOLE_OIDC_CLIENT_SECRET: ${{ secrets.CONSOLE_OIDC_CLIENT_SECRET }}
@@ -176,13 +179,13 @@ jobs:
           console_url="${CONSOLE_PUBLIC_BASE_URL:-https://pending.invalid}"
           deploy "$MAIN_SERVICE" .deploy/main "$MAIN_SA" 40 \
             "NODE_ENV=production,INSTALLATION_MODE=one-ngo,PUBLIC_BASE_URL=${main_url},DATABASE_POOL_SIZE=3,BREACHED_PASSWORD_CHECK=online,MEMORY_ALERT_MB=300" \
-            "DATABASE_SYSTEM_URL=ngo-database-system-url:latest,DATABASE_RUNTIME_URL=ngo-database-runtime-url:latest,TOKEN_SECRET=ngo-token-secret:latest,ENCRYPTION_KEY=ngo-encryption-key:latest,TICK_SECRET=ngo-tick-secret:latest"
-          console_secrets="OPERATOR_DATABASE_URL=ngo-console-database-url:latest,OPERATOR_RUNTIME_URL=ngo-console-runtime-url:latest,OPERATOR_ENCRYPTION_KEY=ngo-console-encryption-key:latest,OPERATOR_INTERNAL_TOKEN_SECRET=ngo-console-internal-token-secret:latest,ENCRYPTION_KEY=ngo-encryption-key:latest"
+            "SYSTEM_DATABASE_URL=ngo-database-system-url:latest,RUNTIME_DATABASE_URL=ngo-database-runtime-url:latest,TOKEN_SECRET=ngo-token-secret:latest,ENCRYPTION_KEY=ngo-encryption-key:latest,TICK_SECRET=ngo-tick-secret:latest"
+          console_secrets="CONSOLE_SYSTEM_DATABASE_URL=ngo-console-database-url:latest,CONSOLE_RUNTIME_DATABASE_URL=ngo-console-runtime-url:latest,CONSOLE_ENCRYPTION_KEY=ngo-console-encryption-key:latest,CONSOLE_INTERNAL_TOKEN_SECRET=ngo-console-internal-token-secret:latest,ENCRYPTION_KEY=ngo-encryption-key:latest"
           if [[ "$OIDC_SECRET_SET" == true ]]; then
-            console_secrets="${console_secrets},OPERATOR_OIDC_CLIENT_SECRET=ngo-console-oidc-client-secret:latest"
+            console_secrets="${console_secrets},CONSOLE_OIDC_CLIENT_SECRET=ngo-console-oidc-client-secret:latest"
           fi
           deploy "$CONSOLE_SERVICE" .deploy/console "$CONSOLE_SA" 20 \
-            "NODE_ENV=production,INSTALLATION_MODE=one-ngo,OPERATOR_PUBLIC_BASE_URL=${console_url},OPERATOR_OIDC_ISSUER=${OIDC_ISSUER},OPERATOR_OIDC_CLIENT_ID=${OIDC_CLIENT_ID},OPERATOR_OIDC_AUDIENCE=${OIDC_AUDIENCE},OPERATOR_IAP_AUDIENCE=${CONSOLE_IAP_AUDIENCE}" \
+            "NODE_ENV=production,INSTALLATION_MODE=one-ngo,CONSOLE_PUBLIC_BASE_URL=${console_url},CONSOLE_OIDC_ISSUER=${OIDC_ISSUER},CONSOLE_OIDC_CLIENT_ID=${OIDC_CLIENT_ID},CONSOLE_OIDC_AUDIENCE=${OIDC_AUDIENCE},CONSOLE_IAP_AUDIENCE=${CONSOLE_IAP_AUDIENCE}" \
             "$console_secrets"
 
       - name: Curl /health on the new revisions
