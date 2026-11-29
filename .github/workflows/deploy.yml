@@ -76,6 +76,7 @@ jobs:
     uses: ./.github/workflows/deploy-cloudrun.yml
     with:
       version: ${{ inputs.version }}
+    secrets: inherit
 
   prod:
     name: Production (App Engine)
@@ -87,6 +88,7 @@ jobs:
     uses: ./.github/workflows/deploy-gcp.yml
     with:
       version: ${{ inputs.version }}
+    secrets: inherit
 
   # Pushes stage/<version> or prod/<version>, only when that deploy succeeded.
   # Re-deploying a version that already has its tag leaves the tag as it is.
