@@ -34,6 +34,13 @@ put ngo-console-database-url "$CONSOLE_SYSTEM_DATABASE_URL" "$CONSOLE_RUNTIME_SA
 put ngo-console-runtime-url "$CONSOLE_RUNTIME_DATABASE_URL" "$CONSOLE_RUNTIME_SA"
 put ngo-console-encryption-key "$CONSOLE_ENCRYPTION_KEY" "$CONSOLE_RUNTIME_SA"
 put ngo-console-internal-token-secret "$CONSOLE_INTERNAL_TOKEN_SECRET" "$CONSOLE_RUNTIME_SA"
+if [[ -n "${DB_CA_CERT:-}" ]]; then
+  put ngo-db-ca-cert "$DB_CA_CERT" "$MAIN_RUNTIME_SA"
+  gcloud secrets add-iam-policy-binding ngo-db-ca-cert --project "$PROJECT" \
+    --member="serviceAccount:${CONSOLE_RUNTIME_SA}" --role=roles/secretmanager.secretAccessor --quiet >/dev/null
+else
+  echo "::notice::DB_CA_CERT is not set; services start without it."
+fi
 # Optional, as on App Engine. When it is not set nothing is stored, and the deploy
 # does not mount it (see "Deploy new revisions without traffic").
 if [[ -n "${CONSOLE_OIDC_CLIENT_SECRET:-}" ]]; then
