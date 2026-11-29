@@ -1,0 +1,24 @@
+name: Migrate the database
+description: >
+  Runs the release's own dist/deploy.js with the database owner login.
+  The bundle must already be unpacked at bundle/main.
+
+inputs:
+  database-owner-url:
+    description: 'Owner connection string for this environment'
+    required: true
+  db-ca-cert:
+    description: 'CA certificate for the database connection, passed as DB_CA_CERT'
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      working-directory: bundle/main
+      env:
+        DATABASE_OWNER_URL: ${{ inputs.database-owner-url }}
+        DB_CA_CERT: ${{ inputs.db-ca-cert }}
+      run: |
+        npm install --omit=dev --no-audit --no-fund
+        node --enable-source-maps dist/deploy.js

@@ -1,0 +1,122 @@
+name: '[WC_Reusable] Cleanup'
+
+# Deletes App Engine versions and Cloud Run revisions that are not serving
+# traffic, then deletes the Cloud Run container images nothing still running
+# uses. The copy that is serving stays. The report is public: it names versions
+# and files, never secret values.
+#
+# Called after a successful deploy with dry_run false, and by Cleanup when
+# someone runs it by hand. A hand run stays a dry run unless they untick it.
+# Going back means deploying that release version again.
+
+on:
+  workflow_call:
+    inputs:
+      environment:
+        description: 'GitHub environment to clean, for example stage or prod'
+        required: true
+        type: string
+      stale_days:
+        description: 'Delete staging-bucket files older than this many days'
+        required: false
+        type: number
+        default: 3
+      dry_run:
+        description: 'Report only. A hand run defaults to true; deploy passes false.'
+        required: false
+        type: boolean
+        default: true
+
+concurrency:
+  group: deploy-${{ inputs.environment }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  cleanup:
+    name: Clean ${{ inputs.environment }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: ${{ inputs.environment }}
+    env:
+      TARGET_ENV: ${{ inputs.environment }}
+      GCP_REGION: ${{ vars.GCP_REGION || 'asia-south1' }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      # `inputs.dry_run || 'true'` treats false as empty and would skip the delete.
+      - name: Decide what this run may delete
+        id: plan
+        env:
+          INPUT_DAYS: ${{ inputs.stale_days }}
+          INPUT_DRY: ${{ inputs.dry_run && 'true' || 'false' }}
+        run: |
+          set -euo pipefail
+          if ! [[ "$TARGET_ENV" =~ ^[a-z][a-z0-9-]{0,39}$ ]]; then
+            echo "::error::'$TARGET_ENV' is not a valid environment name."
+            exit 1
+          fi
+          case "$INPUT_DAYS" in ''|*[!0-9]*) echo "::error::stale_days must be a number"; exit 1 ;; esac
+          case "$INPUT_DRY" in true|false) ;; *) echo "::error::dry_run must be true or false"; exit 1 ;; esac
+          {
+            echo "stale_days=$INPUT_DAYS"
+            echo "dry_run=$INPUT_DRY"
+          } >> "$GITHUB_OUTPUT"
+          echo "days=$INPUT_DAYS dry_run=$INPUT_DRY"
+
+      - uses: google-github-actions/auth@7b53cdc2a387814ed14eec026287aac689ae8c9b # v2.1.9
+        with:
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.GCP_SERVICE_ACCOUNT }}
+      - uses: google-github-actions/setup-gcloud@e427ad8a34f8676edf47cf7d7925499adf3eb74f # v2.2.1
+
+      - name: Prune old App Engine versions
+        id: gae
+        env:
+          GCP_PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
+          DRY_RUN: ${{ steps.plan.outputs.dry_run }}
+        run: bash .github/scripts/gcp-cleanup-gae.sh
+
+      - name: Delete Cloud Run revisions with no traffic
+        id: run
+        env:
+          GCP_PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
+          DRY_RUN: ${{ steps.plan.outputs.dry_run }}
+        run: bash .github/scripts/gcp-cleanup-run.sh
+
+      - name: Delete stale staging files
+        id: gcs
+        env:
+          GCP_PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
+          STALE_DAYS: ${{ steps.plan.outputs.stale_days }}
+          DRY_RUN: ${{ steps.plan.outputs.dry_run }}
+        run: bash .github/scripts/gcp-cleanup-gcs.sh
+
+      - name: Delete untagged images
+        id: images
+        env:
+          GCP_PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
+          DRY_RUN: ${{ steps.plan.outputs.dry_run }}
+        run: bash .github/scripts/gcp-cleanup-registry.sh
+
+      - name: Upload the report
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: cleanup-report-${{ inputs.environment }}-${{ github.run_id }}
+          path: cleanup-summary.md
+          retention-days: 7
+
+      - name: Summary
+        if: always()
+        env:
+          DRY_RUN: ${{ steps.plan.outputs.dry_run }}
+          GAE_DELETED: ${{ steps.gae.outputs.gae_deleted }}
+          RUN_DELETED: ${{ steps.run.outputs.run_deleted }}
+          RUN_IMAGES_DELETED: ${{ steps.run.outputs.run_images_deleted }}
+          GCS_DELETED: ${{ steps.gcs.outputs.gcs_deleted }}
+          AR_DELETED: ${{ steps.images.outputs.ar_deleted }}
+        run: bash .github/scripts/gcp-cleanup-summary.sh

@@ -1,6 +1,11 @@
 name: '[WC_Reusable] Deploy Cloud Run'
 
-# Called by deploy.yml. Deploys app on Cloud Run
+# Called by deploy.yml, or by another workflow. The GitHub environment is an
+# input (stage, prod, or any other environment on this repository). That
+# environment supplies the GCP project, identity, secrets, and reviewers.
+# main_service, console_service, gcp_project_id, and gcp_region override those
+# when a caller needs different names. This workflow does not choose an
+# environment of its own.
 #
 # Nothing is built here: the release was built and tested in the source
 # repository, and the bundle comes from its Release (fetch-release).
@@ -12,7 +17,7 @@ on:
   workflow_call:
     inputs:
       environment:
-        description: 'GitHub Environment name: prod, stage, or uat'
+        description: 'GitHub environment to deploy to, for example stage or prod'
         required: true
         type: string
       version:
@@ -20,29 +25,32 @@ on:
         required: true
         type: string
       main_service:
-        description: 'Main service name'
-        required: true
-        type: string
-      console_service:
-        description: 'Console service name'
-        required: true
-        type: string
-      gcp_project_id:
-        description: 'GCP project ID'
-        required: true
-        type: string
-      gcp_region:
-        description: 'GCP region'
+        description: 'Cloud Run service for the app. Defaults to ngo.'
         required: false
         type: string
-        default: 'asia-south1'
+        default: ''
+      console_service:
+        description: 'Cloud Run service for the console. Defaults to ngo-console.'
+        required: false
+        type: string
+        default: ''
+      gcp_project_id:
+        description: 'GCP project. Defaults to the environment variable GCP_PROJECT_ID.'
+        required: false
+        type: string
+        default: ''
+      gcp_region:
+        description: 'GCP region. Defaults to the environment variable GCP_REGION, then asia-south1.'
+        required: false
+        type: string
+        default: ''
     outputs:
       source-sha:
         description: 'Commit the release was built from'
         value: ${{ jobs.deploy.outputs.source_sha }}
 
 concurrency:
-  group: deploy-gcr-${{ inputs.environment }}
+  group: deploy-${{ inputs.environment }}
   cancel-in-progress: false
 
 permissions:
@@ -58,20 +66,21 @@ jobs:
     outputs:
       source_sha: ${{ steps.release.outputs.source-sha }}
     env:
-      PROJECT: ${{ inputs.gcp_project_id }}
-      REGION: ${{ inputs.gcp_region }}
-      MAIN_SERVICE: ${{ inputs.main_service }}
-      CONSOLE_SERVICE: ${{ inputs.console_service }}
+      ENVIRONMENT: ${{ inputs.environment }}
+      PROJECT: ${{ inputs.gcp_project_id || vars.GCP_PROJECT_ID }}
+      REGION: ${{ inputs.gcp_region || vars.GCP_REGION || 'asia-south1' }}
+      MAIN_SERVICE: ${{ inputs.main_service || 'ngo' }}
+      CONSOLE_SERVICE: ${{ inputs.console_service || 'ngo-console' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          node-version: 22
+          persist-credentials: false
 
       - id: release
         name: Fetch and check the release
-        uses: ./.github/actions/fetch-release
+        uses: ./.github/actions/begin-deploy
         with:
+          environment: ${{ inputs.environment }}
           version: ${{ inputs.version }}
           source-repo: ${{ vars.SOURCE_REPO }}
           token: ${{ secrets.RELEASE_READ_TOKEN }}
@@ -81,20 +90,18 @@ jobs:
           node .github/scripts/stage-cloud-run.mjs bundle/main .deploy/main
           node .github/scripts/stage-cloud-run.mjs bundle/console .deploy/console
 
-      - uses: google-github-actions/auth@7b53cdc2a387814ed14eec026287aac689ae8c9b # v2.1.9
+      - name: Sign in to Google Cloud
+        uses: ./.github/actions/google-auth
         with:
-          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
-          service_account: ${{ vars.GCP_SERVICE_ACCOUNT }}
-      - uses: google-github-actions/setup-gcloud@e427ad8a34f8676edf47cf7d7925499adf3eb74f # v2.2.1
+          workload-identity-provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service-account: ${{ vars.GCP_SERVICE_ACCOUNT }}
 
       # Runs the release's own deploy step (dist/deploy.js) with the owner login.
-      - name: Migrate the stage database
-        working-directory: bundle/main
-        env:
-          DATABASE_OWNER_URL: ${{ secrets.DATABASE_OWNER_URL }}
-        run: |
-          npm install --omit=dev --no-audit --no-fund
-          node --enable-source-maps dist/deploy.js
+      - name: Migrate the database
+        uses: ./.github/actions/migrate-database
+        with:
+          database-owner-url: ${{ secrets.DATABASE_OWNER_URL }}
+          db-ca-cert: ${{ secrets.DB_CA_CERT }}
 
       - name: Store secrets in Secret Manager
         env:
@@ -110,7 +117,7 @@ jobs:
           CONSOLE_ENCRYPTION_KEY: ${{ secrets.CONSOLE_ENCRYPTION_KEY }}
           CONSOLE_INTERNAL_TOKEN_SECRET: ${{ secrets.CONSOLE_INTERNAL_TOKEN_SECRET }}
           CONSOLE_OIDC_CLIENT_SECRET: ${{ secrets.CONSOLE_OIDC_CLIENT_SECRET }}
-        run: bash .github/scripts/sync-stage-secrets.sh
+        run: bash .github/scripts/sync-secrets.sh
 
       # Cloud Run names allow only lowercase letters, digits and hyphens, so
       # 1.2.0-develop.1 becomes v1-2-0-develop-1. The run number keeps a re-run
@@ -140,10 +147,18 @@ jobs:
           OIDC_CLIENT_ID: ${{ vars.CONSOLE_OIDC_CLIENT_ID }}
           OIDC_AUDIENCE: ${{ vars.CONSOLE_OIDC_AUDIENCE }}
           CONSOLE_IAP_AUDIENCE: ${{ vars.CONSOLE_IAP_AUDIENCE }}
+          OIDC_SECRET_SET: ${{ secrets.CONSOLE_OIDC_CLIENT_SECRET != '' && 'true' || 'false' }}
         run: |
           set -euo pipefail
           deploy() {
             local name="$1" source="$2" sa="$3" concurrency="$4" env_vars="$5" secrets="$6"
+            # --no-traffic only applies to a service that already exists. A first deploy
+            # has to take traffic; it is still reachable on the candidate tag for the check.
+            local traffic=(--no-traffic)
+            if ! gcloud run services describe "$name" --project "$PROJECT" --region "$REGION" >/dev/null 2>&1; then
+              traffic=()
+              echo "::notice::$name does not exist yet; its first revision takes traffic as soon as it is ready."
+            fi
             gcloud run deploy "$name" \
               --source "$source" \
               --project "$PROJECT" --region "$REGION" \
@@ -151,7 +166,7 @@ jobs:
               --min-instances 0 --max-instances 1 \
               --memory 512Mi --cpu 1 --cpu-throttling \
               --concurrency "$concurrency" --port 8080 \
-              --allow-unauthenticated --no-traffic --tag candidate \
+              --allow-unauthenticated "${traffic[@]}" --tag candidate \
               --revision-suffix "$REVISION_SUFFIX" \
               --set-env-vars "$env_vars" \
               --set-secrets "$secrets" \
@@ -162,9 +177,13 @@ jobs:
           deploy "$MAIN_SERVICE" .deploy/main "$MAIN_SA" 40 \
             "NODE_ENV=production,INSTALLATION_MODE=one-ngo,PUBLIC_BASE_URL=${main_url},DATABASE_POOL_SIZE=3,BREACHED_PASSWORD_CHECK=online,MEMORY_ALERT_MB=300" \
             "DATABASE_SYSTEM_URL=ngo-database-system-url:latest,DATABASE_RUNTIME_URL=ngo-database-runtime-url:latest,TOKEN_SECRET=ngo-token-secret:latest,ENCRYPTION_KEY=ngo-encryption-key:latest,TICK_SECRET=ngo-tick-secret:latest"
+          console_secrets="OPERATOR_DATABASE_URL=ngo-console-database-url:latest,OPERATOR_RUNTIME_URL=ngo-console-runtime-url:latest,OPERATOR_ENCRYPTION_KEY=ngo-console-encryption-key:latest,OPERATOR_INTERNAL_TOKEN_SECRET=ngo-console-internal-token-secret:latest,ENCRYPTION_KEY=ngo-encryption-key:latest"
+          if [[ "$OIDC_SECRET_SET" == true ]]; then
+            console_secrets="${console_secrets},OPERATOR_OIDC_CLIENT_SECRET=ngo-console-oidc-client-secret:latest"
+          fi
           deploy "$CONSOLE_SERVICE" .deploy/console "$CONSOLE_SA" 20 \
             "NODE_ENV=production,INSTALLATION_MODE=one-ngo,OPERATOR_PUBLIC_BASE_URL=${console_url},OPERATOR_OIDC_ISSUER=${OIDC_ISSUER},OPERATOR_OIDC_CLIENT_ID=${OIDC_CLIENT_ID},OPERATOR_OIDC_AUDIENCE=${OIDC_AUDIENCE},OPERATOR_IAP_AUDIENCE=${CONSOLE_IAP_AUDIENCE}" \
-            "OPERATOR_DATABASE_URL=ngo-console-database-url:latest,OPERATOR_RUNTIME_URL=ngo-console-runtime-url:latest,OPERATOR_ENCRYPTION_KEY=ngo-console-encryption-key:latest,OPERATOR_INTERNAL_TOKEN_SECRET=ngo-console-internal-token-secret:latest,OPERATOR_OIDC_CLIENT_SECRET=ngo-console-oidc-client-secret:latest,ENCRYPTION_KEY=ngo-encryption-key:latest"
+            "$console_secrets"
 
       - name: Curl /health on the new revisions
         run: |
@@ -243,12 +262,12 @@ jobs:
           SOURCE_SHA: ${{ steps.release.outputs.source-sha }}
         run: |
           {
-            echo "### Stage deploy"
+            echo "### Cloud Run deploy ($ENVIRONMENT)"
             echo "- Release version: \`${{ inputs.version }}\` (source commit \`${SOURCE_SHA::10}\`)"
             echo "- Revision suffix: \`$REVISION_SUFFIX\`"
             echo "- Previous main revision: \`${PREVIOUS_MAIN:-none}\`"
             echo "- Previous console revision: \`${PREVIOUS_CONSOLE:-none}\`"
             echo "- Public app: ${{ steps.urls.outputs.public_url }}"
             echo "- Public console: ${{ steps.urls.outputs.console_url }}"
-            echo "- To go back later, run the Rollback workflow (target stage) with the two previous revision names."
+            echo "- To go back, run Deploy for $ENVIRONMENT with the previous release version. The database is not rolled back."
           } >> "$GITHUB_STEP_SUMMARY"
