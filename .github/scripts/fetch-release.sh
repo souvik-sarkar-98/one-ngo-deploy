@@ -16,6 +16,11 @@
 
 set -euo pipefail
 
+if [ -z "${GH_TOKEN:-}" ]; then
+  echo "::error::GH_TOKEN is empty. Ensure RELEASE_READ_TOKEN is configured in secrets."
+  exit 1
+fi
+
 BOT='github-actions[bot]'
 if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-develop\.[0-9]+)?$ ]]; then
   echo "::error::'$VERSION' is not a release version such as 1.2.0 or 1.2.0-develop.3."

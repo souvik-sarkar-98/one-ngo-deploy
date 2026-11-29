@@ -7,6 +7,11 @@
 
 set -euo pipefail
 
+if [ -z "${GH_TOKEN:-}" ]; then
+  echo "::error::GH_TOKEN is empty. Ensure RELEASE_READ_TOKEN is configured in secrets." >&2
+  exit 1
+fi
+
 tag="${1:?Usage: resolve-source-tag.sh <tag>}"
 if ! ref="$(gh api "repos/$SOURCE_REPO/git/ref/tags/$tag" 2>/dev/null)"; then
   echo "::error::Tag $tag does not exist in $SOURCE_REPO." >&2
