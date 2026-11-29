@@ -1,8 +1,6 @@
-name: Deploy Cloud Run (stage)
+name: '[WC_Reusable] Deploy Cloud Run'
 
-# Called by deploy.yml for target stage. Stage runs on Cloud Run, in the project
-# named by the stage environment. Production is a different workflow and a
-# different project.
+# Called by deploy.yml. Deploys app on Cloud Run
 #
 # Nothing is built here: the release was built and tested in the source
 # repository, and the bundle comes from its Release (fetch-release).
@@ -13,17 +11,38 @@ name: Deploy Cloud Run (stage)
 on:
   workflow_call:
     inputs:
+      environment:
+        description: 'GitHub Environment name: prod, stage, or uat'
+        required: true
+        type: string
       version:
         description: 'Release version being deployed, for example 1.2.0-develop.1'
         required: true
         type: string
+      main_service:
+        description: 'Main service name'
+        required: true
+        type: string
+      console_service:
+        description: 'Console service name'
+        required: true
+        type: string
+      gcp_project_id:
+        description: 'GCP project ID'
+        required: true
+        type: string
+      gcp_region:
+        description: 'GCP region'
+        required: false
+        type: string
+        default: 'asia-south1'
     outputs:
       source-sha:
         description: 'Commit the release was built from'
         value: ${{ jobs.deploy.outputs.source_sha }}
 
 concurrency:
-  group: deploy-stage
+  group: deploy-gcr-${{ inputs.environment }}
   cancel-in-progress: false
 
 permissions:
@@ -32,17 +51,17 @@ permissions:
 
 jobs:
   deploy:
-    name: Deploy to stage
+    name: Deploy to ${{ inputs.environment }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
-    environment: stage
+    environment: ${{ inputs.environment }}
     outputs:
       source_sha: ${{ steps.release.outputs.source-sha }}
     env:
-      PROJECT: ${{ vars.GCP_PROJECT_ID }}
-      REGION: ${{ vars.GCP_REGION || 'asia-south1' }}
-      MAIN_SERVICE: ngo
-      CONSOLE_SERVICE: ngo-console
+      PROJECT: ${{ inputs.gcp_project_id }}
+      REGION: ${{ inputs.gcp_region }}
+      MAIN_SERVICE: ${{ inputs.main_service }}
+      CONSOLE_SERVICE: ${{ inputs.console_service }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
