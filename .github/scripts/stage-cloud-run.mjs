@@ -17,7 +17,7 @@ await mkdir(dest, { recursive: true });
 await cp(join(src, 'dist'), join(dest, 'dist'), { recursive: true });
 
 const pkg = JSON.parse(await readFile(join(src, 'dist', 'package.json'), 'utf8'));
-pkg.scripts = { ...pkg.scripts, start: 'node --enable-source-maps dist/server.js' };
+pkg.scripts = { ...pkg.scripts, start: 'node --enable-source-maps dist/bootstrap.js' };
 await writeFile(join(dest, 'package.json'), `${JSON.stringify(pkg, null, 2)}\n`);
 await writeFile(join(dest, '.gcloudignore'), 'node_modules/\n.git/\n');
 await writeFile(join(dest, 'Dockerfile'), [
@@ -29,7 +29,7 @@ await writeFile(join(dest, 'Dockerfile'), [
   'USER node',
   'ENV NODE_ENV=production',
   'EXPOSE 8080',
-  'CMD ["node", "--enable-source-maps", "dist/server.js"]',
+  'CMD ["node", "--enable-source-maps", "dist/bootstrap.js"]',
   '',
 ].join('\n'));
 console.log(`Staged ${src} for Cloud Run.`);

@@ -10,7 +10,7 @@
 
 import { spawn } from 'node:child_process';
 
-const KEEP_VERSIONS = 2;
+const KEEP_VERSIONS = 1;
 const SETTING_NAME = /^[A-Z][A-Z0-9_]*$/;
 
 function list(name) {
@@ -59,6 +59,31 @@ async function ensureSecret(project, secretId) {
   }
 }
 
+async function getLatestPayload(project, secretId) {
+  try {
+    return await gcloud(['secrets', 'versions', 'access', 'latest', '--secret', secretId, '--project', project]);
+  } catch {
+    return null;
+  }
+}
+
+function isConfigEqual(aStr, bObj) {
+  if (!aStr) return false;
+  try {
+    const aObj = JSON.parse(aStr);
+    const aKeys = Object.keys(aObj).sort();
+    const bKeys = Object.keys(bObj).sort();
+    if (aKeys.length !== bKeys.length) return false;
+    for (let i = 0; i < aKeys.length; i++) {
+      if (aKeys[i] !== bKeys[i]) return false;
+      if (aObj[aKeys[i]] !== bObj[bKeys[i]]) return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 async function main() {
   const project = process.env.PROJECT?.trim();
   const secretId = process.env.SECRET_ID?.trim();
@@ -69,7 +94,15 @@ async function main() {
   const names = Object.keys(config);
 
   await ensureSecret(project, secretId);
-  await gcloud(['secrets', 'versions', 'add', secretId, '--project', project, '--data-file=-'], JSON.stringify(config));
+  const newPayload = JSON.stringify(config);
+  const existingPayload = await getLatestPayload(project, secretId);
+
+  if (isConfigEqual(existingPayload, config)) {
+    console.log(`Secret ${secretId} already has identical settings (${names.length} keys). Skipping new version.`);
+  } else {
+    await gcloud(['secrets', 'versions', 'add', secretId, '--project', project, '--data-file=-'], newPayload);
+  }
+
   await gcloud([
     'secrets', 'add-iam-policy-binding', secretId, '--project', project,
     `--member=serviceAccount:${runtimeServiceAccount}`, '--role=roles/secretmanager.secretAccessor', '--quiet',
@@ -84,7 +117,7 @@ async function main() {
     await gcloud(['secrets', 'versions', 'destroy', version, '--secret', secretId, '--project', project, '--quiet']);
   }
 
-  console.log(`Stored ${secretId} with ${names.length} settings: ${names.join(', ')}. Kept ${Math.min(enabled.length, KEEP_VERSIONS)} version(s).`);
+  console.log(`Stored ${secretId} with ${names.length} settings: ${names.join(', ')}. Kept ${Math.min(enabled.length, KEEP_VERSIONS)} active version(s).`);
 }
 
 main().catch((error) => {

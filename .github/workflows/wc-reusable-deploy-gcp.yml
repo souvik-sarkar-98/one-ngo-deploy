@@ -150,12 +150,13 @@ jobs:
           RUNTIME_SA: ${{ vars.SERVICE_ACCOUNT }}
           SECRET_ID: ngo-${{ inputs.environment }}-config
           CONFIG_NAMES: SYSTEM_DATABASE_URL,RUNTIME_DATABASE_URL,TOKEN_SECRET,ENCRYPTION_KEY
-          CONFIG_OPTIONAL: DB_CA_CERT
+          CONFIG_OPTIONAL: DB_CA_CERT,TICK_SECRET
           DB_CA_CERT: ${{ secrets.DB_CA_CERT }}
           SYSTEM_DATABASE_URL: ${{ secrets.SYSTEM_DATABASE_URL }}
           RUNTIME_DATABASE_URL: ${{ secrets.RUNTIME_DATABASE_URL }}
           TOKEN_SECRET: ${{ secrets.TOKEN_SECRET }}
           ENCRYPTION_KEY: ${{ secrets.ENCRYPTION_KEY }}
+          TICK_SECRET: ${{ secrets.TICK_SECRET }}
         run: node .github/scripts/store-config.mjs
 
       - name: Store the console settings in Secret Manager
