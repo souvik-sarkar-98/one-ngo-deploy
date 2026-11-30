@@ -136,12 +136,12 @@ jobs:
         run: node .github/scripts/store-config.mjs
 
       # Cloud Run names allow only lowercase letters, digits and hyphens, so
-      # 1.2.0-develop.1 becomes v1-2-0-develop-1. The run number keeps a re-run
-      # of the same tag from colliding with the revision it already made.
+      # 1.2.0-develop.1 becomes v1-2-0-develop-1. The run number and attempt
+      # keep a re-run of the same workflow from colliding with an existing revision.
       - name: Name this release
         env:
           RELEASE_TAG: ${{ inputs.version }}
-        run: echo "REVISION_SUFFIX=v$(echo "$RELEASE_TAG" | tr . -)-r${GITHUB_RUN_NUMBER}" >> "$GITHUB_ENV"
+        run: echo "REVISION_SUFFIX=v$(echo "$RELEASE_TAG" | tr . -)-r${GITHUB_RUN_NUMBER}-${GITHUB_RUN_ATTEMPT}" >> "$GITHUB_ENV"
 
       - name: Record the revisions now serving
         run: |
@@ -243,6 +243,35 @@ jobs:
           }
           back "$MAIN_SERVICE" "$PREVIOUS_MAIN"
           back "$CONSOLE_SERVICE" "$PREVIOUS_CONSOLE"
+
+      # Keeps only the currently serving revision and removes older non-serving ones
+      - name: Delete older revisions
+        if: success()
+        run: |
+          set -euo pipefail
+          prune() {
+            local service="$1"
+            echo "Checking older revisions for $service..."
+            local active_rev
+            active_rev=$(gcloud run services describe "$service" --project "$PROJECT" --region "$REGION" \
+              --format='value(status.traffic[0].revisionName)' 2>/dev/null || true)
+            if [[ -z "$active_rev" ]]; then
+              echo "::warning::Could not determine active revision for $service."
+              return
+            fi
+            echo "Active revision to keep for $service: $active_rev"
+            local all_revs
+            all_revs=$(gcloud run revisions list --service "$service" --project "$PROJECT" --region "$REGION" \
+              --format='value(metadata.name)' 2>/dev/null || true)
+            for rev in $all_revs; do
+              if [[ -n "$rev" && "$rev" != "$active_rev" ]]; then
+                echo "Deleting non-serving revision: $rev"
+                gcloud run revisions delete "$rev" --project "$PROJECT" --region "$REGION" --quiet || echo "::warning::Could not delete $rev"
+              fi
+            done
+          }
+          prune "$MAIN_SERVICE"
+          prune "$CONSOLE_SERVICE"
 
       - name: Ensure the hourly tick
         if: success()
