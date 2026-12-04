@@ -9,6 +9,8 @@
 //     This repository has no repository-level secrets.
 //   - Release bundles never leave the runner: no workflow uploads bundle/ or
 //     .release/ as an artifact, because artifacts here are public.
+//   - The browser and performance tests upload no artifacts at all: their
+//     reports can hold page contents, request bodies and cookies.
 //   - The App Engine workflow writes no secret into an App Engine placeholder.
 //     Secret values go to Secret Manager, never into app.yaml.
 //   - Every third-party action is pinned to a full commit SHA.
@@ -56,6 +58,9 @@ for (const file of files) {
 
   if (file.startsWith('.github/workflows/')) {
     const base = file.slice('.github/workflows/'.length);
+    if (['e2e-test.yml', 'perf-test.yml'].includes(base) && /actions\/upload-artifact/.test(code)) {
+      problems.push(`${file}: uploads an artifact; test reports here would be public.`);
+    }
     const reusable = /^\s*workflow_call\s*:/m.test(code);
     const prefixed = base.startsWith('wc-reusable-');
     const titled = /^name:\s*['"]\[WC_Reusable\]/m.test(text);

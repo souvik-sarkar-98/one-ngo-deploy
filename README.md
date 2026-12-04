@@ -8,9 +8,9 @@ built bundle from the source repository's Releases, checks it, and deploys it.
 | | Source repository (private) | This repository (public) |
 |---|---|---|
 | Holds | Code, tests, docs | Deploy workflows and scripts |
-| Runs | CI on pull requests, `Release` on merge, browser tests | `Deploy`, `Cleanup`, `Lint` |
+| Runs | CI on pull requests, `Release` on merge | `Deploy`, `Cleanup`, `Lint`, `Browser tests`, `Performance test` |
 | Talks to GCP | Never | Through Workload Identity Federation, per environment |
-| Secrets | GitHub App key to start deploys, browser-test password | Environment secrets for `stage` and `prod` |
+| Secrets | GitHub App key to start deploys | Environment secrets for `stage`, `prod` and the optional `perf` |
 
 ## How a release flows
 
@@ -31,7 +31,9 @@ built bundle from the source repository's Releases, checks it, and deploys it.
    `dist/deploy.js`, store secrets in Secret Manager, deploy with no traffic,
    smoke test, promote, smoke test again, and move traffic back on failure.
 5. On success, `record` pushes `stage/<version>` or `prod/<version>` here. Those
-   tags are the record of what each environment has run.
+   tags are the record of what each environment has run. It also moves
+   `current/stage` or `current/prod` to the release just deployed, an earlier
+   one included, so that tag always names what is serving.
 
 ## Everyday use
 
@@ -40,7 +42,29 @@ built bundle from the source repository's Releases, checks it, and deploys it.
   gets fresh App Engine versions or Cloud Run revisions; the tag is left as is.
 - **Go back to an earlier release**: run `Deploy` again with that version. The database is not rolled back, so the earlier release must work with the current schema.
 - **Clean up**: a successful deploy deletes copies that are not serving, and untagged images no Cloud Run revision uses. To preview first, Actions, then `Cleanup`. Dry run is ticked until you clear it.
-- **Browser tests**: run `Browser tests` in the source repository.
+- **Browser tests**: Actions, then `Browser tests`, then choose the environment
+  and the suite (`full` writes records, so stage only; `selected` is read-only).
+  A prod run waits for a reviewer on `prod`. The tests come from the source
+  commit named by `current/<environment>` (or `source_ref`).
+- **Performance test**: Actions, then `Performance test`, then choose `main` or
+  `console`, the environment (`stage` or `perf`, never prod) and a profile
+  (`load`, `stress`, `spike`, `soak`, or `shared-session` for the console).
+  Member and operator emails come from environment secrets, never from inputs.
+  Database evidence (`tests/perf/db/capture.mjs` in the source repository)
+  prints SQL text, so run it from a trusted machine, not here.
+
+Both test workflows check out the source repository's `tests/e2e` or
+`tests/perf` with `RELEASE_READ_TOKEN`, so that token needs Contents: Read on
+the source repository (a fine-grained token or the reader App), as it already
+does to fetch releases. They upload no artifacts and delete their results: the
+run summary is the only record. For a Playwright HTML report or a JMeter
+dashboard, run the tests locally from the source repository.
+- **Managed indexes**: organisations' list views need record indexes that only
+  the database owner can build. Every deploy builds them. Between deploys,
+  run `Managed indexes` by hand: it builds them with the release named by
+  `current/<target>`, and a run on `prod` waits for a reviewer. Nothing runs it
+  on a schedule. A failed run means an index did not build; its log names it
+  (`index.build_failed`).
 
 Everything here is public: logs, step summaries, artifacts and tags. Secrets
 are masked in logs; variables are not. Never upload `bundle/` or `.release/`
@@ -108,7 +132,47 @@ each click. In short, set:
   code-owner review, no force push, no deletion, and the `Lint` check required.
 - **Secrets and variables:** the environment secrets and variables in Step 8 of
   the guide, with new values where you can (this is a good moment to rotate them).
-  Keep repository-level secrets empty.
+  Keep repository-level secrets empty. Both environments need the variable
+  `CONSOLE_OIDC_MFA_AMR` (`mfa` for Auth0): the console refuses to start in
+  production without it, and Cloud Run takes a single value.
+- **Scheduler ticks:** both servers scale to zero, so their scheduled work runs
+  from a scheduler calling `/internal/tick`.
+
+  | Environment | Job | Schedule | Calls | Authenticates with |
+  |---|---|---|---|---|
+  | `prod` | App Engine cron (`main/cron.yaml`, deployed after promotion) | every 60 minutes | main service `default` | App Engine's `X-Appengine-Cron` header |
+  | `prod` | App Engine cron (same file) | every 30 minutes | `console` service | the same header |
+  | `stage` | Cloud Scheduler `ngo-tick` | `0 * * * *` | `PUBLIC_BASE_URL` | stage secret `TICK_SECRET` as a bearer |
+  | `stage` | Cloud Scheduler `ngo-console-tick` | `*/30 * * * *` | `CONSOLE_PUBLIC_BASE_URL` | stage secret `CONSOLE_TICK_SECRET` as a bearer |
+
+  Each stage deploy creates or updates both jobs. Set `CONSOLE_TICK_SECRET` on
+  `stage` to a new random value (for example `openssl rand -hex 32`), different
+  from `TICK_SECRET`; without it the deploy warns and skips `ngo-console-tick`.
+  It is also stored for the console on `prod` if you set it there, but App
+  Engine cron does not need it. If an Identity-Aware Proxy or load balancer
+  fronts the console address, let `POST /internal/tick` through to the service.
+  App Engine cron calls the service from inside App Engine; after the first prod
+  deploy, check the console's log for `Scheduler tick` every 30 minutes.
+- **Test settings** (environment level, never repository level):
+
+  | Name | Kind | Environments | Used by |
+  |---|---|---|---|
+  | `E2E_PASSWORD` | secret | `stage` (and `prod` if you set it) | `Browser tests`, full suite |
+  | `E2E_ORG`, `E2E_CONSOLE`, `CONSOLE_E2E_OPERATOR` | variable (shown in logs) | `stage`, `prod` | `Browser tests` |
+  | `PERF_APP_PASSWORD`, `PERF_APP_IDENTITIES` | secret | `stage`, `perf` | `Performance test`, main |
+  | `PERF_CONSOLE_OPERATORS` | secret | `stage`, `perf` | `Performance test`, console |
+  | `PERF_SESSION_COOKIES` | secret | `stage`, `perf` | `Performance test`, console with `session_cookies` |
+  | `PERF_TENANT` | variable | `stage`, `perf` | `Performance test`, main (default organisation) |
+
+  The repository-level variables `PROD_APP_URL` and `PROD_CONSOLE_URL`, if set,
+  make `Performance test` refuse those addresses.
+- **Optional `perf` environment**, for a separate performance deployment:
+  deployable from `main` only, no reviewer. It holds only `RELEASE_READ_TOKEN`,
+  the `PERF_*` settings, `SOURCE_REPO`, and `PUBLIC_BASE_URL` /
+  `CONSOLE_PUBLIC_BASE_URL` (the perf addresses). Never put `OWNER_DATABASE_URL`
+  or any other deploy secret in it. Nothing deploys to it, so it has no
+  `current/perf` tag and its tests come from the source repository's default
+  branch unless you give `source_ref`.
 
 ### 4. Point Google Cloud at this repository
 
@@ -135,10 +199,8 @@ repository's `develop`.
 
 Repository variables `DEPLOY_REPO=<owner>/one-ngo-deploy`,
 `DISPATCH_APP_CLIENT_ID`, `DEPLOY_DISPATCH=false` (for now), secret
-`DISPATCH_APP_PRIVATE_KEY`. For browser tests: variables `STAGE_APP_URL`,
-`STAGE_CONSOLE_URL`, `PROD_APP_URL`, `PROD_CONSOLE_URL`, optional `E2E_ORG`,
-`E2E_CONSOLE`, `CONSOLE_E2E_OPERATOR`, and secret `E2E_PASSWORD`. Turn on
-immutable releases if the repository settings offer it.
+`DISPATCH_APP_PRIVATE_KEY`. Turn on immutable releases if the repository
+settings offer it. The browser and performance tests run here, not there.
 
 ### 6. First deploys
 
@@ -159,6 +221,12 @@ immutable releases if the repository settings offer it.
 - Run `setup/gcp-wif.sh` again with `MODE=final` (and `OLD_REPO`) for each project.
 - Delete the old GCP secrets and variables, and any environments, from the
   source repository.
+- Delete the old test settings from the source repository: variables
+  `STAGE_APP_URL`, `STAGE_CONSOLE_URL`, `PERF_APP_URL`, `PERF_CONSOLE_URL`,
+  `PERF_CONSOLE_OPERATORS`, `E2E_ORG`, `E2E_CONSOLE`, `CONSOLE_E2E_OPERATOR`,
+  and secrets `E2E_PASSWORD`, `PERF_APP_PASSWORD`, `PERF_DATABASE_URL`,
+  `PERF_SESSION_COOKIES`. Keep `PROD_APP_URL` and `PROD_CONSOLE_URL` there only
+  if something else still reads them; set them here as repository variables.
 
 ## Files
 
@@ -167,13 +235,16 @@ immutable releases if the repository settings offer it.
 | `.github/workflows/deploy.yml` | Entry point: checks the request, runs stage or prod, records the tag |
 | `.github/workflows/wc-reusable-deploy-cloudrun.yml` | Cloud Run deploy for the environment it is given |
 | `.github/workflows/wc-reusable-deploy-gcp.yml` | App Engine deploy for the environment it is given |
+| `.github/workflows/managed-indexes.yml` | Builds pending record indexes with the owner login and the serving release. By hand only; prod waits for a reviewer |
+| `.github/workflows/e2e-test.yml` | `Browser tests`: Playwright from the source repository's `tests/e2e` against stage or prod. By hand only |
+| `.github/workflows/perf-test.yml` | `Performance test`: JMeter from the source repository's `tests/perf` against the main app or the console on stage or perf. By hand only |
 | `.github/workflows/cleanup.yml` | Hand run of cleanup. Dry run until you clear it |
 | `.github/workflows/wc-reusable-cleanup.yml` | Deletes versions and revisions that are not serving. Deploy calls this after success |
 | `.github/workflows/lint.yml` | actionlint, shellcheck, and this repository's rules |
 | `.github/actions/fetch-release/` | Downloads and checks a release bundle |
 | `.github/scripts/fetch-release.sh` | The checks themselves |
 | `.github/scripts/check-stage-proof.sh` | Production only: has this been through stage? |
-| `.github/scripts/check-workflows.mjs` | No `pull_request_target`, secrets only in environments, pinned actions, no bundle artifacts |
+| `.github/scripts/check-workflows.mjs` | No `pull_request_target`, secrets only in environments, pinned actions, no bundle artifacts, no artifacts from the test workflows |
 | `.github/scripts/stage-*.mjs`, `store-config.mjs`, `sync-secrets.sh`, `smoke-test.mjs`, `gcp-cleanup-*.sh` | Prepare a deploy, store secrets, smoke-test, and clean up |
 | `setup/github-settings.sh` | Optional shortcut for step 3 (needs the GitHub CLI). The guide does the same by clicking, so you do not need it |
 | `setup/gcp-wif.sh` | Workload Identity Federation trust for this repository |

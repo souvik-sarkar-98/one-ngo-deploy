@@ -11,7 +11,7 @@
 //
 // The console is behind Identity-Aware Proxy apart from /health, so nothing
 // else can be requested without a sign-in. Browser checks are a separate,
-// manual workflow (e2e-test.yml).
+// manual workflow in this repository (.github/workflows/e2e-test.yml).
 
 const [service, rawBase] = process.argv.slice(2);
 if (!['main', 'console'].includes(service) || !rawBase) {
