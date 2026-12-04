@@ -1,0 +1,246 @@
+name: Browser tests
+
+# Browser (Playwright) tests against an environment that is already deployed.
+# Run by hand from the Actions tab. Deploy does not start it.
+#
+#   environment  stage   the Cloud Run environment
+#                prod    the App Engine environment (suite "selected" only). The
+#                        job runs in the prod environment, so it waits for a
+#                        reviewer on "prod" like a deploy.
+#   suite        full      every spec and journey in tests/e2e/specs. It signs in
+#                          as the seeded Riverbank members and WRITES records, so
+#                          it runs on stage only. Stage's database must hold the
+#                          Riverbank seed (utilities/data/dev-seed.sql). Specs that
+#                          need something stage lacks (a mailbox, the payment
+#                          fixture) skip themselves.
+#                selected  tests/e2e/post-deploy: read-only checks that open the
+#                          app and console sign-in pages. Safe on either.
+#
+# The tests come from the private source repository's tests/e2e, at the source
+# commit serving the environment (its current/<environment> tag here), or at
+# source_ref. The addresses are the environment's PUBLIC_BASE_URL and
+# CONSOLE_PUBLIC_BASE_URL unless you type one in.
+#
+# This repository is public: the run uploads no Playwright report, keeps traces,
+# screenshots and video off, prints only the line reporter, and deletes the
+# checked-out tests at the end. For the HTML report, run the tests locally.
+# A failure message can quote what the page showed; it never holds the
+# password, which is a masked secret.
+#
+# Environment settings:
+#   secrets.RELEASE_READ_TOKEN   reads the source repository's contents
+#   secrets.E2E_PASSWORD         the seeded members' password (full suite)
+#   vars.E2E_ORG                 seeded organisation (default riverbank)
+#   vars.E2E_CONSOLE = true      also run the operator console journeys (full suite)
+#   vars.CONSOLE_E2E_OPERATOR    the operator they sign in as. A variable, so it is
+#                                shown in the log: use a test operator.
+#   vars.SOURCE_REPO             <owner>/<name> of the source repository
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: 'Environment to test'
+        required: true
+        type: choice
+        options: [stage, prod]
+        default: stage
+      suite:
+        description: 'full = every spec (stage only); selected = read-only sign-in page checks'
+        required: true
+        type: choice
+        options: [full, selected]
+        default: selected
+      filter:
+        description: 'Only run tests whose title matches this text (optional)'
+        required: false
+        type: string
+      app_url:
+        description: 'App address, if not the environment''s PUBLIC_BASE_URL (optional)'
+        required: false
+        type: string
+      console_url:
+        description: 'Console address, if not the environment''s CONSOLE_PUBLIC_BASE_URL (optional)'
+        required: false
+        type: string
+      source_ref:
+        description: 'Source repository branch, tag or commit for the tests (empty = the commit serving the environment)'
+        required: false
+        type: string
+
+run-name: Browser tests, ${{ inputs.suite }} on ${{ inputs.environment }}
+
+concurrency:
+  group: e2e-${{ inputs.environment }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  # Inputs reach the shell only through env, never pasted into the script.
+  # Checked before the job that waits for a reviewer on prod.
+  check:
+    name: Check the request
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - env:
+          REF: ${{ github.ref }}
+          ENVIRONMENT: ${{ inputs.environment }}
+          SUITE: ${{ inputs.suite }}
+          SOURCE_REF: ${{ inputs.source_ref }}
+        run: |
+          set -euo pipefail
+          if [ "$REF" != refs/heads/main ]; then
+            echo "::error::Run from main. The environments accept no other branch."
+            exit 1
+          fi
+          case "$ENVIRONMENT" in
+            stage|prod) ;;
+            *) echo "::error::Unknown environment '$ENVIRONMENT'."; exit 1 ;;
+          esac
+          if [ "$ENVIRONMENT" = prod ] && [ "$SUITE" = full ]; then
+            echo "::error::The full suite signs in and writes records. It is not allowed on prod. Choose suite 'selected'."
+            exit 1
+          fi
+          if [ -n "$SOURCE_REF" ] && { ! [[ "$SOURCE_REF" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$ ]] || [[ "$SOURCE_REF" == *..* ]]; }; then
+            echo "::error::source_ref must be a branch, tag or commit: letters, digits and . _ / - only."
+            exit 1
+          fi
+
+  e2e:
+    name: ${{ inputs.suite }} browser tests on ${{ inputs.environment }}
+    needs: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    environment: ${{ inputs.environment }}
+    env:
+      ENVIRONMENT: ${{ inputs.environment }}
+      SUITE: ${{ inputs.suite }}
+    steps:
+      - id: where
+        name: Check the settings and find the addresses
+        env:
+          APP_INPUT: ${{ inputs.app_url }}
+          CONSOLE_INPUT: ${{ inputs.console_url }}
+          APP_VAR: ${{ vars.PUBLIC_BASE_URL }}
+          CONSOLE_VAR: ${{ vars.CONSOLE_PUBLIC_BASE_URL }}
+          SOURCE_REPO: ${{ vars.SOURCE_REPO }}
+          HAS_TOKEN: ${{ secrets.RELEASE_READ_TOKEN != '' && 'yes' || '' }}
+          HAS_PASSWORD: ${{ secrets.E2E_PASSWORD != '' && 'yes' || '' }}
+        run: |
+          set -euo pipefail
+          if ! [[ "$SOURCE_REPO" =~ ^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$ ]]; then
+            echo "::error::Set the SOURCE_REPO variable on $ENVIRONMENT to <owner>/<name> of the source repository."
+            exit 1
+          fi
+          if [ -z "${HAS_TOKEN:-}" ]; then
+            echo "::error::The RELEASE_READ_TOKEN secret is not set on $ENVIRONMENT."
+            exit 1
+          fi
+          if [ "$SUITE" = full ] && [ -z "${HAS_PASSWORD:-}" ]; then
+            echo "::error::The full suite needs the E2E_PASSWORD secret on $ENVIRONMENT."
+            exit 1
+          fi
+          app="${APP_INPUT:-$APP_VAR}"
+          console="${CONSOLE_INPUT:-$CONSOLE_VAR}"
+          for pair in "app:$app" "console:$console"; do
+            name="${pair%%:*}"; value="${pair#*:}"
+            if [ -z "$value" ] && { [ "$name" = app ] || [ "$SUITE" = selected ]; }; then
+              echo "::error::No $name address. Set PUBLIC_BASE_URL / CONSOLE_PUBLIC_BASE_URL on $ENVIRONMENT, or type one in when you run this workflow."
+              exit 1
+            fi
+            case "$value" in ''|https://*|http://localhost*) ;; *) echo "::error::The $name address must start with https://"; exit 1 ;; esac
+          done
+          echo "app=${app%/}" >> "$GITHUB_OUTPUT"
+          echo "console=${console%/}" >> "$GITHUB_OUTPUT"
+
+      - id: source
+        name: Find the tests for what is serving
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_REF: ${{ inputs.source_ref }}
+        run: |
+          set -euo pipefail
+          ref="$SOURCE_REF"
+          if [ -n "$ref" ]; then
+            note="\`$ref\` (source_ref)"
+          else
+            tag_sha="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/current/$ENVIRONMENT" --jq 'select(.object.type == "tag") | .object.sha' 2>/dev/null || true)"
+            if [ -n "$tag_sha" ]; then
+              ref="$(gh api "repos/$GITHUB_REPOSITORY/git/tags/$tag_sha" --jq '.message' | sed -n 's/^Source commit: \([0-9a-f]\{40\}\)$/\1/p' | head -n 1)"
+            fi
+            if [ -n "$ref" ]; then
+              note="the source commit serving $ENVIRONMENT (current/$ENVIRONMENT), \`${ref::10}\`"
+            else
+              note="the source repository's default branch: no current/$ENVIRONMENT tag names a serving commit"
+            fi
+          fi
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+          echo "note=$note" >> "$GITHUB_OUTPUT"
+
+      - name: Describe the run
+        env:
+          APP: ${{ steps.where.outputs.app }}
+          CONSOLE: ${{ steps.where.outputs.console }}
+          SOURCE_NOTE: ${{ steps.source.outputs.note }}
+        run: |
+          {
+            echo "### Browser tests: $SUITE on $ENVIRONMENT"
+            echo "- App: $APP"
+            echo "- Console: ${CONSOLE:-not used}"
+            echo "- Tests from $SOURCE_NOTE"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Check out the tests
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: ${{ vars.SOURCE_REPO }}
+          token: ${{ secrets.RELEASE_READ_TOKEN }}
+          ref: ${{ steps.source.outputs.ref }}
+          path: source
+          persist-credentials: false
+          sparse-checkout: tests/e2e
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+      - name: Install Playwright
+        working-directory: source/tests/e2e
+        run: npm ci --no-audit --no-fund
+      - name: Install Chromium
+        working-directory: source/tests/e2e
+        run: npx playwright install --with-deps chromium
+
+      - id: run
+        name: Run the tests
+        working-directory: source/tests/e2e
+        env:
+          CI: true
+          E2E_NO_ARTIFACTS: '1'
+          FILTER: ${{ inputs.filter }}
+          APP_BASE_URL: ${{ steps.where.outputs.app }}
+          API_BASE_URL: ${{ steps.where.outputs.app }}
+          CONSOLE_BASE_URL: ${{ steps.where.outputs.console }}
+          E2E_ORG: ${{ vars.E2E_ORG || 'riverbank' }}
+          E2E_PASSWORD: ${{ secrets.E2E_PASSWORD }}
+          CONSOLE_E2E_URL: ${{ inputs.suite == 'full' && vars.E2E_CONSOLE == 'true' && steps.where.outputs.console || '' }}
+          CONSOLE_E2E_OPERATOR: ${{ vars.CONSOLE_E2E_OPERATOR || 'operator.full@onengo.local' }}
+        run: |
+          set -euo pipefail
+          # The line reporter only: the HTML report and traces stay off in this public repository.
+          args=(--reporter=line --trace=off)
+          if [ "$SUITE" = selected ]; then args+=(--config=playwright.post-deploy.config.ts); fi
+          if [ -n "$FILTER" ]; then args+=(--grep "$FILTER"); fi
+          npx playwright test "${args[@]}"
+
+      - name: Record the result
+        if: always()
+        env:
+          OUTCOME: ${{ steps.run.outcome }}
+        run: |
+          echo "- Result: ${OUTCOME:-not run}" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Remove the tests and their output
+        if: always()
+        run: rm -rf source

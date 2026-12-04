@@ -10,6 +10,7 @@
 #
 # Optional:
 #   REQUIRED_APPROVALS   approvals a pull request to main needs (default 1; use 0 if you work alone)
+#   WITH_PERF=true       also create the perf environment (performance tests only; like stage, no reviewer)
 #
 # Needs the GitHub CLI (gh), signed in as a repository admin.
 #
@@ -22,11 +23,13 @@ set -euo pipefail
 : "${SOURCE_REPO:?Set SOURCE_REPO to <owner>/<name> of the private source repository.}"
 : "${PROD_REVIEWERS:?Set PROD_REVIEWERS to one or more GitHub user names, separated by spaces.}"
 REQUIRED_APPROVALS="${REQUIRED_APPROVALS:-1}"
+WITH_PERF="${WITH_PERF:-false}"
 
 for repo in "$DEPLOY_REPO" "$SOURCE_REPO"; do
   [[ "$repo" =~ ^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$ ]] || { echo "'$repo' is not <owner>/<name>." >&2; exit 1; }
 done
 case "$REQUIRED_APPROVALS" in ''|*[!0-9]*) echo "REQUIRED_APPROVALS must be a number." >&2; exit 1 ;; esac
+case "$WITH_PERF" in true|false) ;; *) echo "WITH_PERF must be true or false." >&2; exit 1 ;; esac
 
 visibility="$(gh api "repos/$DEPLOY_REPO" --jq .visibility)"
 if [ "$visibility" != public ]; then
@@ -76,6 +79,10 @@ branch_policy='{"protected_branches": false, "custom_branch_policies": true}'
 environment stage "$(jq -n --argjson b "$branch_policy" '{deployment_branch_policy: $b}')"
 environment prod "$(jq -n --argjson b "$branch_policy" --argjson r "$reviewers" --argjson p "$prevent_self_review" \
   '{deployment_branch_policy: $b, reviewers: $r, prevent_self_review: $p}')"
+# Performance tests only: it never holds OWNER_DATABASE_URL or any other deploy secret.
+if [ "$WITH_PERF" = true ]; then
+  environment perf "$(jq -n --argjson b "$branch_policy" '{deployment_branch_policy: $b}')"
+fi
 
 echo "Ruleset: main needs a pull request, no force push, no deletion"
 ruleset="$(jq -n --argjson n "$REQUIRED_APPROVALS" '{
@@ -119,13 +126,32 @@ Done. Now set the environment secrets (each command reads the value from the pro
     done
   done
   gh secret set TICK_SECRET --repo $DEPLOY_REPO --env stage
+  gh secret set CONSOLE_TICK_SECRET --repo $DEPLOY_REPO --env stage
 
 and the environment variables (stage and prod each):
 
   GCP_PROJECT_ID GCP_WORKLOAD_IDENTITY_PROVIDER GCP_SERVICE_ACCOUNT
   SERVICE_ACCOUNT CONSOLE_SERVICE_ACCOUNT PUBLIC_BASE_URL CONSOLE_PUBLIC_BASE_URL
   CONSOLE_OIDC_ISSUER CONSOLE_OIDC_CLIENT_ID CONSOLE_OIDC_AUDIENCE CONSOLE_IAP_AUDIENCE
+  CONSOLE_OIDC_MFA_AMR (the amr value that proves a second factor; mfa for Auth0)
   GCP_REGION (stage only, optional; default asia-south1)
 
   gh variable set NAME --repo $DEPLOY_REPO --env stage --body "value"
+
+For the browser and performance tests (environment level; leave out what you do not run):
+
+  gh secret set E2E_PASSWORD --repo $DEPLOY_REPO --env stage
+  for env in stage perf; do
+    for name in PERF_APP_PASSWORD PERF_APP_IDENTITIES PERF_CONSOLE_OPERATORS PERF_SESSION_COOKIES; do
+      gh secret set \$name --repo $DEPLOY_REPO --env \$env
+    done
+  done
+  gh secret set RELEASE_READ_TOKEN --repo $DEPLOY_REPO --env perf
+
+  variables E2E_ORG E2E_CONSOLE CONSOLE_E2E_OPERATOR (stage, prod; shown in logs)
+            PERF_TENANT (stage, perf)
+            PUBLIC_BASE_URL CONSOLE_PUBLIC_BASE_URL (perf: the perf addresses)
+  repository variables PROD_APP_URL PROD_CONSOLE_URL (the performance test refuses them)
+
+  gh variable set PROD_APP_URL --repo $DEPLOY_REPO --body "https://..."
 EOF

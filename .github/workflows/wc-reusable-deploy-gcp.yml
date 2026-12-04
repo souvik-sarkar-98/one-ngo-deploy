@@ -42,6 +42,11 @@ on:
         required: false
         type: boolean
         default: false
+      deploy_console:
+        description: 'Also deploy the operator console. Defaults to false.'
+        required: false
+        type: boolean
+        default: false
     outputs:
       source-sha:
         description: 'Commit the release was built from'
@@ -66,6 +71,7 @@ jobs:
     env:
       ENVIRONMENT: ${{ inputs.environment }}
       PROJECT: ${{ vars.GCP_PROJECT_ID }}
+      DEPLOY_CONSOLE: ${{ inputs.deploy_console }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -98,12 +104,14 @@ jobs:
         run: node .github/scripts/stage-app-engine.mjs bundle/main .deploy/main
 
       - name: Fill the console service manifest
+        if: inputs.deploy_console
         env:
           REPLACE_WITH_CONSOLE_SERVICE_ACCOUNT: ${{ vars.CONSOLE_SERVICE_ACCOUNT }}
           REPLACE_WITH_CONSOLE_PUBLIC_BASE_URL: ${{ vars.CONSOLE_PUBLIC_BASE_URL }}
           REPLACE_WITH_CONSOLE_OIDC_ISSUER: ${{ vars.CONSOLE_OIDC_ISSUER }}
           REPLACE_WITH_CONSOLE_OIDC_CLIENT_ID: ${{ vars.CONSOLE_OIDC_CLIENT_ID }}
           REPLACE_WITH_CONSOLE_OIDC_AUDIENCE: ${{ vars.CONSOLE_OIDC_AUDIENCE }}
+          REPLACE_WITH_CONSOLE_OIDC_MFA_AMR: ${{ vars.CONSOLE_OIDC_MFA_AMR }}
           REPLACE_WITH_CONSOLE_IAP_AUDIENCE: ${{ vars.CONSOLE_IAP_AUDIENCE }}
         run: node .github/scripts/stage-app-engine.mjs bundle/console .deploy/console
 
@@ -130,7 +138,9 @@ jobs:
               --filter="traffic_split>0" --sort-by="~traffic_split" --format="value(version.id)" 2>/dev/null | head -n 1 || true
           }
           echo "PREVIOUS_MAIN=$(serving default)" >> "$GITHUB_ENV"
-          echo "PREVIOUS_CONSOLE=$(serving console)" >> "$GITHUB_ENV"
+          if [ "$DEPLOY_CONSOLE" = true ]; then
+            echo "PREVIOUS_CONSOLE=$(serving console)" >> "$GITHUB_ENV"
+          fi
 
       # Runs once per release, with the owner login. Old code keeps serving while
       # the schema moves, so every migration must work with the previous release.
@@ -160,11 +170,12 @@ jobs:
         run: node .github/scripts/store-config.mjs
 
       - name: Store the console settings in Secret Manager
+        if: inputs.deploy_console
         env:
           RUNTIME_SA: ${{ vars.CONSOLE_SERVICE_ACCOUNT }}
           SECRET_ID: ngo-console-${{ inputs.environment }}-config
           CONFIG_NAMES: CONSOLE_SYSTEM_DATABASE_URL,CONSOLE_RUNTIME_DATABASE_URL,CONSOLE_ENCRYPTION_KEY,ENCRYPTION_KEY,CONSOLE_INTERNAL_TOKEN_SECRET
-          CONFIG_OPTIONAL: CONSOLE_OIDC_CLIENT_SECRET,DB_CA_CERT
+          CONFIG_OPTIONAL: CONSOLE_OIDC_CLIENT_SECRET,DB_CA_CERT,CONSOLE_TICK_SECRET
           DB_CA_CERT: ${{ secrets.DB_CA_CERT }}
           CONSOLE_SYSTEM_DATABASE_URL: ${{ secrets.CONSOLE_SYSTEM_DATABASE_URL }}
           CONSOLE_RUNTIME_DATABASE_URL: ${{ secrets.CONSOLE_RUNTIME_DATABASE_URL }}
@@ -172,12 +183,15 @@ jobs:
           ENCRYPTION_KEY: ${{ secrets.ENCRYPTION_KEY }}
           CONSOLE_INTERNAL_TOKEN_SECRET: ${{ secrets.CONSOLE_INTERNAL_TOKEN_SECRET }}
           CONSOLE_OIDC_CLIENT_SECRET: ${{ secrets.CONSOLE_OIDC_CLIENT_SECRET }}
+          CONSOLE_TICK_SECRET: ${{ secrets.CONSOLE_TICK_SECRET }}
         run: node .github/scripts/store-config.mjs
 
       - name: Deploy the new versions without traffic
         run: |
           gcloud app deploy .deploy/main/app.yaml --project "$PROJECT" --version "$VERSION" --no-promote --quiet
-          gcloud app deploy .deploy/console/app.yaml --project "$PROJECT" --version "$VERSION" --no-promote --quiet
+          if [ "$DEPLOY_CONSOLE" = true ]; then
+            gcloud app deploy .deploy/console/app.yaml --project "$PROJECT" --version "$VERSION" --no-promote --quiet
+          fi
 
       - name: Curl /health on the new versions
         run: |
@@ -189,13 +203,17 @@ jobs:
             echo "$url"
           }
           node .github/scripts/smoke-test.mjs main "$(version_url default)"
-          node .github/scripts/smoke-test.mjs console "$(version_url console)"
+          if [ "$DEPLOY_CONSOLE" = true ]; then
+            node .github/scripts/smoke-test.mjs console "$(version_url console)"
+          fi
 
       - name: Move traffic to the new versions
         id: promote
         run: |
           gcloud app services set-traffic default --splits="$VERSION=1" --project "$PROJECT" --quiet
-          gcloud app services set-traffic console --splits="$VERSION=1" --project "$PROJECT" --quiet
+          if [ "$DEPLOY_CONSOLE" = true ]; then
+            gcloud app services set-traffic console --splits="$VERSION=1" --project "$PROJECT" --quiet
+          fi
 
       - name: Curl /health on the public addresses
         env:
@@ -203,7 +221,9 @@ jobs:
           CONSOLE_PUBLIC_BASE_URL: ${{ vars.CONSOLE_PUBLIC_BASE_URL }}
         run: |
           node .github/scripts/smoke-test.mjs main "$PUBLIC_BASE_URL"
-          node .github/scripts/smoke-test.mjs console "$CONSOLE_PUBLIC_BASE_URL"
+          if [ "$DEPLOY_CONSOLE" = true ]; then
+            node .github/scripts/smoke-test.mjs console "$CONSOLE_PUBLIC_BASE_URL"
+          fi
 
       # Only runs when a step after "Move traffic" failed, or "Move traffic"
       # itself failed part-way. The database is not rolled back.
@@ -218,10 +238,12 @@ jobs:
             fi
           }
           back default "$PREVIOUS_MAIN"
-          back console "$PREVIOUS_CONSOLE"
+          if [ "$DEPLOY_CONSOLE" = true ]; then
+            back console "$PREVIOUS_CONSOLE"
+          fi
 
-      # App Engine cron targets the default service, so it waits until that is
-      # known to be healthy.
+      # cron.yaml calls /internal/tick on the default service hourly and on the
+      # console every 30 minutes, so it waits until both are known to be healthy.
       - name: Deploy the scheduler
         run: gcloud app deploy bundle/main/cron.yaml --project "$PROJECT" --quiet
 
@@ -241,6 +263,10 @@ jobs:
             echo "- Release version: \`${{ inputs.version }}\` (source commit \`${SOURCE_SHA::10}\`)"
             echo "- App Engine version: \`$VERSION\`"
             echo "- Previous main version: \`${PREVIOUS_MAIN:-none}\`"
-            echo "- Previous console version: \`${PREVIOUS_CONSOLE:-none}\`"
+            if [ "$DEPLOY_CONSOLE" = true ]; then
+              echo "- Previous console version: \`${PREVIOUS_CONSOLE:-none}\`"
+            else
+              echo "- Console: not deployed (deploy_console is off)"
+            fi
             echo "- To go back, run Deploy for $ENVIRONMENT with the previous release version. The database is not rolled back."
           } >> "$GITHUB_STEP_SUMMARY"

@@ -1,0 +1,515 @@
+name: Performance test
+
+# JMeter load test of the main app or the operator console, run by hand from
+# the Actions tab. No other workflow starts it. The test plans come from the
+# private source repository's tests/perf, at the source commit that serves the
+# chosen environment (its current/<environment> tag here), or at source_ref.
+#
+#   app      main      signed-in members of one organisation (shell load, record
+#                      list and search, finance reads, reports, optionally
+#                      donation writes and the CSV export) plus anonymous visitors
+#            console   operators reading the console; at most 5 at a time
+#
+#   profile  load            the inputs as given. Fails if a target is missed.
+#            stress          no pause between actions (think 0). Response times
+#                            over target are reported, not failed; errors fail.
+#            spike           everyone starts at once (ramp-up 0), then as load.
+#            soak            soak_minutes (30 to 240) of normal use. Also fails if
+#                            a request's p95 in the last quarter of the run is more
+#                            than 50% (and 100 ms) above the first quarter.
+#            shared-session  console only: one operator signs in once and every
+#                            operator acts on that session. Needs auth sandbox.
+#
+# Never prod: the environment is stage or perf, and the run is refused when the
+# address equals the repository variable PROD_APP_URL or PROD_CONSOLE_URL. For
+# the main app the deployment needs PERF_RATE_LIMIT_API, _AUTH and _WEBHOOKS
+# raised (every request comes from this runner's one address), the organisation
+# and its members must exist (tests/perf/seed/seed.mjs fills one), and writes
+# need a receipt signatory. See tests/perf in the source repository.
+#
+# This repository is public, so this run keeps nothing: no artifacts, no JMeter
+# dashboard, and the results and the checked-out tests are deleted at the end.
+# The summary holds the environment, the address, the profile, the user counts
+# and check-results.mjs's per-request timings and error counts. Member and
+# operator emails are environment secrets, never inputs, and each one is masked.
+# Database evidence (tests/perf/db/capture.mjs) prints SQL text, so it is not
+# run here: run it from a trusted machine that can reach the database.
+#
+# Environment settings (stage, or the optional perf environment):
+#   secrets.RELEASE_READ_TOKEN      reads the source repository's contents
+#   secrets.PERF_APP_PASSWORD       main: the password of every member below
+#   secrets.PERF_APP_IDENTITIES     main: member emails, comma separated
+#   secrets.PERF_CONSOLE_OPERATORS  console: operator emails, comma separated
+#                                   (default operator.full@onengo.local)
+#   secrets.PERF_SESSION_COOKIES    console with auth session_cookies: values of
+#                                   __Host-ngo_operator, comma separated
+#   vars.PUBLIC_BASE_URL, vars.CONSOLE_PUBLIC_BASE_URL   default addresses
+#   vars.PERF_TENANT                main: default organisation key
+#   vars.SOURCE_REPO                <owner>/<name> of the source repository
+
+on:
+  workflow_dispatch:
+    inputs:
+      app:
+        description: 'Which service to load'
+        required: true
+        type: choice
+        options: [main, console]
+        default: main
+      environment:
+        description: 'Environment whose settings and address to use (never prod)'
+        required: true
+        type: choice
+        options: [stage, perf]
+        default: stage
+      url:
+        description: 'Address to test, if not the environment''s PUBLIC_BASE_URL (main) or CONSOLE_PUBLIC_BASE_URL (console). https:// and a host only.'
+        required: false
+        type: string
+      profile:
+        description: 'load = as given; stress = no pauses; spike = everyone at once; soak = long run (soak_minutes); shared-session = console only, one session'
+        required: true
+        type: choice
+        options: [load, stress, spike, soak, shared-session]
+        default: load
+      users:
+        description: 'Signed-in users at the same time: main 1 to 40 members, console 1 to 5 operators'
+        required: true
+        type: string
+        default: '5'
+      anon_users:
+        description: 'Main only: anonymous visitors at the same time (0 to 10)'
+        required: true
+        type: string
+        default: '2'
+      duration_seconds:
+        description: 'How long each user works after signing in (10 to 7200). The soak profile uses soak_minutes.'
+        required: true
+        type: string
+        default: '300'
+      soak_minutes:
+        description: 'Soak profile only: minutes of work after signing in (30 to 240)'
+        required: true
+        type: string
+        default: '180'
+      rampup_seconds:
+        description: 'Time over which the users start (0 to 600; empty = main 60, console 30). The spike profile uses 0.'
+        required: false
+        type: string
+      think_ms:
+        description: 'Pause between actions in ms (empty = main 2000, console 3000), plus a random part. The stress profile uses 0.'
+        required: false
+        type: string
+      tenant:
+        description: 'Main only: organisation key to sign in to (empty = the PERF_TENANT variable)'
+        required: false
+        type: string
+      writes:
+        description: 'Main only: also create donations, mark them paid and open receipts (adds real rows)'
+        required: true
+        type: boolean
+        default: false
+      confirm_writes:
+        description: 'Needed when writes is on: type the organisation key again'
+        required: false
+        type: string
+      exports:
+        description: 'Main only: also run the CSV export of the record list (slow, heavy)'
+        required: true
+        type: boolean
+        default: false
+      auth:
+        description: 'Console only: sandbox = drive the sandbox identity provider; session_cookies = sessions from the PERF_SESSION_COOKIES secret'
+        required: true
+        type: choice
+        options: [sandbox, session_cookies]
+        default: sandbox
+      source_ref:
+        description: 'Source repository branch, tag or commit for the tests (empty = the commit serving the environment)'
+        required: false
+        type: string
+
+run-name: Performance test, ${{ inputs.app }} ${{ inputs.profile }} on ${{ inputs.environment }}
+
+# One run per app at a time: two runs would share this runner's address limits
+# (main) or put more than 5 operators on the console (console). A main and a
+# console run may overlap.
+concurrency:
+  group: perf-${{ inputs.app }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  JMETER_VERSION: 5.6.3
+  # SHA-512 of apache-jmeter-5.6.3.tgz, from https://archive.apache.org/dist/jmeter/binaries/
+  JMETER_SHA512: 5978a1a35edb5a7d428e270564ff49d2b1b257a65e17a759d259a9283fc17093e522fe46f474a043864aea6910683486340706d745fcdf3db1505fd71e689083
+
+jobs:
+  # Inputs reach the shell only through env, never pasted into the script.
+  check:
+    name: Check the request
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      duration: ${{ steps.check.outputs.duration }}
+      rampup: ${{ steps.check.outputs.rampup }}
+      think: ${{ steps.check.outputs.think }}
+      think_var: ${{ steps.check.outputs.think_var }}
+      report_only: ${{ steps.check.outputs.report_only }}
+      drift: ${{ steps.check.outputs.drift }}
+      shared: ${{ steps.check.outputs.shared }}
+      peak: ${{ steps.check.outputs.peak }}
+    steps:
+      - id: check
+        env:
+          REF: ${{ github.ref }}
+          APP: ${{ inputs.app }}
+          ENVIRONMENT: ${{ inputs.environment }}
+          URL_INPUT: ${{ inputs.url }}
+          PROFILE: ${{ inputs.profile }}
+          USERS: ${{ inputs.users }}
+          ANON: ${{ inputs.anon_users }}
+          DURATION: ${{ inputs.duration_seconds }}
+          SOAK_MINUTES: ${{ inputs.soak_minutes }}
+          RAMPUP: ${{ inputs.rampup_seconds }}
+          THINK: ${{ inputs.think_ms }}
+          WRITES: ${{ inputs.writes }}
+          EXPORTS: ${{ inputs.exports }}
+          AUTH: ${{ inputs.auth }}
+          SOURCE_REF: ${{ inputs.source_ref }}
+        run: |
+          set -euo pipefail
+          if [ "$REF" != refs/heads/main ]; then
+            echo "::error::Run from main. The environments accept no other branch."
+            exit 1
+          fi
+          case "$ENVIRONMENT" in
+            stage|perf) ;;
+            *) echo "::error::The performance test runs on stage or perf, never prod."; exit 1 ;;
+          esac
+          case "$APP" in
+            main) rampup="${RAMPUP:-60}"; think="${THINK:-2000}"; think_var=3000 ;;
+            console) rampup="${RAMPUP:-30}"; think="${THINK:-3000}"; think_var=4000 ;;
+            *) echo "::error::Unknown app '$APP'."; exit 1 ;;
+          esac
+          for pair in "users:$USERS:1:40" "anon_users:$ANON:0:10" "duration_seconds:$DURATION:10:7200" "soak_minutes:$SOAK_MINUTES:30:240" "rampup_seconds:$rampup:0:600" "think_ms:$think:0:60000"; do
+            IFS=: read -r name value low high <<< "$pair"
+            if ! printf '%s' "$value" | grep -Eq '^[0-9]+$' || [ "$value" -lt "$low" ] || [ "$value" -gt "$high" ]; then
+              echo "::error::$name must be a whole number from $low to $high (got '$value')."
+              exit 1
+            fi
+          done
+          if [ "$APP" = console ] && [ "$USERS" -gt 5 ]; then
+            echo "::error::The console is sized for at most 5 operators at a time."
+            exit 1
+          fi
+          if [ -n "$URL_INPUT" ] && ! printf '%s' "${URL_INPUT%/}" | grep -Eq '^https://[A-Za-z0-9.-]+(:[0-9]+)?$'; then
+            echo "::error::The address must be https://, a host name only, like https://app.example.com (no path)."
+            exit 1
+          fi
+          if [ -n "$SOURCE_REF" ] && { ! [[ "$SOURCE_REF" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$ ]] || [[ "$SOURCE_REF" == *..* ]]; }; then
+            echo "::error::source_ref must be a branch, tag or commit: letters, digits and . _ / - only."
+            exit 1
+          fi
+          if [ "$APP" = console ] && { [ "$WRITES" = true ] || [ "$EXPORTS" = true ]; }; then
+            echo "::error::writes and exports apply to the main app only."
+            exit 1
+          fi
+          if [ "$APP" = main ] && [ "$AUTH" != sandbox ]; then
+            echo "::error::auth applies to the console only. Leave it at sandbox for the main app."
+            exit 1
+          fi
+
+          # What each profile changes. Everything else is used as typed.
+          duration="$DURATION"; report_only=""; drift=""; shared=""
+          case "$PROFILE" in
+            load) ;;
+            stress) think=0; think_var=0; report_only=yes ;;
+            spike) rampup=0 ;;
+            soak) duration=$((SOAK_MINUTES * 60)); drift=50 ;;
+            shared-session)
+              if [ "$APP" != console ]; then
+                echo "::error::The shared-session profile is for the console only."
+                exit 1
+              fi
+              if [ "$AUTH" != sandbox ]; then
+                echo "::error::The shared-session profile signs one operator in itself, so it needs auth = sandbox."
+                exit 1
+              fi
+              shared=yes; report_only=yes ;;
+            *) echo "::error::Unknown profile '$PROFILE'."; exit 1 ;;
+          esac
+          if [ "$APP" = main ]; then peak=$((USERS + ANON)); else peak="$USERS"; fi
+          {
+            echo "duration=$duration"
+            echo "rampup=$rampup"
+            echo "think=$think"
+            echo "think_var=$think_var"
+            echo "report_only=$report_only"
+            echo "drift=$drift"
+            echo "shared=$shared"
+            echo "peak=$peak"
+          } >> "$GITHUB_OUTPUT"
+
+  perf:
+    name: ${{ inputs.app }} ${{ inputs.profile }}, ${{ inputs.users }} users on ${{ inputs.environment }}
+    needs: check
+    runs-on: ubuntu-latest
+    # A soak of 240 minutes plus sign-in, set-up and the check.
+    timeout-minutes: 330
+    environment: ${{ inputs.environment }}
+    env:
+      APP: ${{ inputs.app }}
+      ENVIRONMENT: ${{ inputs.environment }}
+      PROFILE: ${{ inputs.profile }}
+    steps:
+      - id: target
+        name: Check the target
+        env:
+          URL_INPUT: ${{ inputs.url }}
+          URL_VAR: ${{ inputs.app == 'console' && vars.CONSOLE_PUBLIC_BASE_URL || vars.PUBLIC_BASE_URL }}
+          PROD_URL: ${{ inputs.app == 'console' && vars.PROD_CONSOLE_URL || vars.PROD_APP_URL }}
+          TENANT_INPUT: ${{ inputs.tenant }}
+          TENANT_VAR: ${{ vars.PERF_TENANT }}
+          WRITES: ${{ inputs.writes }}
+          CONFIRM_WRITES: ${{ inputs.confirm_writes }}
+          AUTH: ${{ inputs.auth }}
+          SOURCE_REPO: ${{ vars.SOURCE_REPO }}
+          HAS_TOKEN: ${{ secrets.RELEASE_READ_TOKEN != '' && 'yes' || '' }}
+          HAS_PASSWORD: ${{ secrets.PERF_APP_PASSWORD != '' && 'yes' || '' }}
+          HAS_IDENTITIES: ${{ secrets.PERF_APP_IDENTITIES != '' && 'yes' || '' }}
+          HAS_COOKIES: ${{ secrets.PERF_SESSION_COOKIES != '' && 'yes' || '' }}
+        run: |
+          set -euo pipefail
+          fail() { echo "::error::$1"; exit 1; }
+          [[ "$SOURCE_REPO" =~ ^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$ ]] || fail "Set the SOURCE_REPO variable on $ENVIRONMENT to <owner>/<name> of the source repository."
+          [ -n "${HAS_TOKEN:-}" ] || fail "The RELEASE_READ_TOKEN secret is not set on $ENVIRONMENT."
+          url="${URL_INPUT:-$URL_VAR}"
+          url="${url%/}"
+          [ -n "$url" ] || fail "No address. Set the environment's PUBLIC_BASE_URL (main) or CONSOLE_PUBLIC_BASE_URL (console), or type one in."
+          printf '%s' "$url" | grep -Eq '^https://[A-Za-z0-9.-]+(:[0-9]+)?$' || fail "The address must be https://, a host name only, like https://app.example.com (no path)."
+          if [ -n "${PROD_URL:-}" ] && [ "$url" = "${PROD_URL%/}" ]; then
+            fail "This is the prod address. The performance test never runs against prod."
+          fi
+          tenant=""
+          if [ "$APP" = main ]; then
+            tenant="${TENANT_INPUT:-$TENANT_VAR}"
+            printf '%s' "$tenant" | grep -Eq '^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$' || fail "Type the organisation key into tenant, or set the PERF_TENANT variable. It may hold letters, digits and . _ - only."
+            [ -n "${HAS_PASSWORD:-}" ] || fail "The PERF_APP_PASSWORD secret is not set on $ENVIRONMENT."
+            [ -n "${HAS_IDENTITIES:-}" ] || fail "The PERF_APP_IDENTITIES secret (member emails, comma separated) is not set on $ENVIRONMENT."
+            if [ "$WRITES" = true ] && [ "$CONFIRM_WRITES" != "$tenant" ]; then
+              fail "writes creates real donations, receipts and journal entries. Type the organisation key ($tenant) into confirm_writes to confirm."
+            fi
+          elif [ "$AUTH" = session_cookies ] && [ -z "${HAS_COOKIES:-}" ]; then
+            fail "auth = session_cookies needs the PERF_SESSION_COOKIES secret on $ENVIRONMENT."
+          fi
+          {
+            echo "url=$url"
+            echo "tenant=$tenant"
+          } >> "$GITHUB_OUTPUT"
+
+      # Each email and cookie is masked on its own: the secret as a whole is masked
+      # already, but one value taken from the list would not be.
+      - name: Mask the test identities
+        env:
+          IDENTITIES: ${{ inputs.app == 'main' && secrets.PERF_APP_IDENTITIES || '' }}
+          OPERATORS: ${{ inputs.app == 'console' && secrets.PERF_CONSOLE_OPERATORS || '' }}
+          COOKIES: ${{ inputs.app == 'console' && inputs.auth == 'session_cookies' && secrets.PERF_SESSION_COOKIES || '' }}
+        run: |
+          set -euo pipefail
+          for list in "$IDENTITIES" "$OPERATORS" "$COOKIES"; do
+            IFS=, read -ra values <<< "$list"
+            for value in "${values[@]}"; do
+              value="$(printf '%s' "$value" | tr -d '[:space:]')"
+              if [ -n "$value" ]; then echo "::add-mask::$value"; fi
+            done
+          done
+          if [ -n "$IDENTITIES" ] && ! printf '%s' "$IDENTITIES" | grep -Eq '^[A-Za-z0-9._%+@, -]+$'; then
+            echo "::error::PERF_APP_IDENTITIES may hold member emails (letters, digits and . _ % + @ -) separated by commas only."
+            exit 1
+          fi
+          if [ -n "$OPERATORS" ] && ! printf '%s' "$OPERATORS" | grep -Eq '^[A-Za-z0-9._%+@, -]+$'; then
+            echo "::error::PERF_CONSOLE_OPERATORS may hold operator emails (letters, digits and . _ % + @ -) separated by commas only."
+            exit 1
+          fi
+
+      - id: source
+        name: Find the tests for what is serving
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_REF: ${{ inputs.source_ref }}
+        run: |
+          set -euo pipefail
+          ref="$SOURCE_REF"
+          if [ -n "$ref" ]; then
+            note="\`$ref\` (source_ref)"
+          else
+            tag_sha="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/current/$ENVIRONMENT" --jq 'select(.object.type == "tag") | .object.sha' 2>/dev/null || true)"
+            if [ -n "$tag_sha" ]; then
+              ref="$(gh api "repos/$GITHUB_REPOSITORY/git/tags/$tag_sha" --jq '.message' | sed -n 's/^Source commit: \([0-9a-f]\{40\}\)$/\1/p' | head -n 1)"
+            fi
+            if [ -n "$ref" ]; then
+              note="the source commit serving $ENVIRONMENT (current/$ENVIRONMENT), \`${ref::10}\`"
+            else
+              note="the source repository's default branch: no current/$ENVIRONMENT tag names a serving commit"
+            fi
+          fi
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+          echo "note=$note" >> "$GITHUB_OUTPUT"
+
+      - name: Check out the test plans
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: ${{ vars.SOURCE_REPO }}
+          token: ${{ secrets.RELEASE_READ_TOKEN }}
+          ref: ${{ steps.source.outputs.ref }}
+          path: source
+          persist-credentials: false
+          sparse-checkout: tests/perf
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+
+      - name: Describe the run
+        env:
+          URL: ${{ steps.target.outputs.url }}
+          USERS: ${{ inputs.users }}
+          ANON: ${{ inputs.anon_users }}
+          DURATION: ${{ needs.check.outputs.duration }}
+          RAMPUP: ${{ needs.check.outputs.rampup }}
+          THINK: ${{ needs.check.outputs.think }}
+          THINK_VAR: ${{ needs.check.outputs.think_var }}
+          REPORT_ONLY: ${{ needs.check.outputs.report_only }}
+          DRIFT: ${{ needs.check.outputs.drift }}
+          SHARED: ${{ needs.check.outputs.shared }}
+          WRITES: ${{ inputs.writes }}
+          EXPORTS: ${{ inputs.exports }}
+          AUTH: ${{ inputs.auth }}
+          SOURCE_NOTE: ${{ steps.source.outputs.note }}
+        run: |
+          set -euo pipefail
+          {
+            echo "### Performance test: $APP, $PROFILE profile, on $ENVIRONMENT"
+            echo "- Address: $URL"
+            if [ "$APP" = main ]; then
+              echo "- Signed-in members: $USERS, anonymous visitors: $ANON"
+              echo "- Writes: $WRITES, CSV export: $EXPORTS"
+              echo "- The application must have PERF_RATE_LIMIT_API, _AUTH and _WEBHOOKS raised, or the run measures the rate limiter."
+            else
+              echo "- Operators at once: $USERS"
+              if [ "$SHARED" = yes ]; then echo "- Sign-in: one session, shared by all operators"; else echo "- Sign-in: $AUTH"; fi
+            fi
+            echo "- Ramp-up $RAMPUP s, each works $DURATION s, pause $THINK ms plus up to $THINK_VAR ms"
+            if [ -n "$REPORT_ONLY" ]; then echo "- Response times over target are reported, not failed, in this profile. Errors still fail the run."; fi
+            if [ -n "$DRIFT" ]; then echo "- Fails if the p95 of a request rises by more than $DRIFT% (and 100 ms) from the first quarter of the run to the last."; fi
+            echo "- Tests from $SOURCE_NOTE"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Install JMeter
+        run: |
+          set -euo pipefail
+          java -version
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/jmeter.tgz" "https://archive.apache.org/dist/jmeter/binaries/apache-jmeter-${JMETER_VERSION}.tgz"
+          echo "${JMETER_SHA512}  $RUNNER_TEMP/jmeter.tgz" | sha512sum -c -
+          tar -xzf "$RUNNER_TEMP/jmeter.tgz" -C "$RUNNER_TEMP"
+          echo "JMETER_HOME=$RUNNER_TEMP/apache-jmeter-${JMETER_VERSION}" >> "$GITHUB_ENV"
+
+      # Shared-session profile: sign in once here. The value is masked and handed on as
+      # SESSION_COOKIES, so the test plan skips its own sign-in and uses this one session.
+      - name: Sign one operator in
+        if: needs.check.outputs.shared == 'yes'
+        env:
+          CONSOLE_URL: ${{ steps.target.outputs.url }}
+          OPERATORS: ${{ secrets.PERF_CONSOLE_OPERATORS }}
+        run: |
+          set -euo pipefail
+          operators="${OPERATORS:-operator.full@onengo.local}"
+          operator="$(printf '%s' "${operators%%,*}" | tr -d '[:space:]')"
+          node source/tests/perf/jmeter/make-session.mjs --console-url "$CONSOLE_URL" --operator "$operator"
+
+      - name: Run the test
+        env:
+          URL: ${{ steps.target.outputs.url }}
+          TENANT: ${{ steps.target.outputs.tenant }}
+          USERS: ${{ inputs.users }}
+          ANON: ${{ inputs.anon_users }}
+          DURATION: ${{ needs.check.outputs.duration }}
+          RAMPUP: ${{ needs.check.outputs.rampup }}
+          THINK: ${{ needs.check.outputs.think }}
+          THINK_VAR: ${{ needs.check.outputs.think_var }}
+          WRITES: ${{ inputs.writes }}
+          CONFIRM_WRITES: ${{ inputs.confirm_writes }}
+          EXPORTS: ${{ inputs.exports }}
+          AUTH: ${{ inputs.auth }}
+          # Read by the test plans from the environment, so they are never printed in jmeter.log.
+          APP_PASSWORD: ${{ inputs.app == 'main' && secrets.PERF_APP_PASSWORD || '' }}
+          IDENTITIES: ${{ inputs.app == 'main' && secrets.PERF_APP_IDENTITIES || '' }}
+          OPERATORS: ${{ inputs.app == 'console' && secrets.PERF_CONSOLE_OPERATORS || '' }}
+          SUPPLIED_COOKIES: ${{ inputs.app == 'console' && inputs.auth == 'session_cookies' && secrets.PERF_SESSION_COOKIES || '' }}
+        run: |
+          set -euo pipefail
+          results="$RUNNER_TEMP/perf-results"
+          mkdir -p "$results"
+          # No -e -o: the HTML dashboard is not made here. Run the plan locally for one.
+          if [ "$APP" = main ]; then
+            unset SESSION_COOKIES
+            HEAP="-Xms256m -Xmx1g" "$JMETER_HOME/bin/jmeter" -n \
+              -t source/tests/perf/jmeter/main-app.jmx \
+              -l "$results/results.jtl" \
+              -j "$results/jmeter.log" \
+              -Japp_url="$URL" \
+              -Jtenant="$TENANT" \
+              -Jidentities="$IDENTITIES" \
+              -Jusers="$USERS" \
+              -Janon_users="$ANON" \
+              -Jduration="$DURATION" \
+              -Jrampup="$RAMPUP" \
+              -Jthink_ms="$THINK" \
+              -Jthink_var_ms="$THINK_VAR" \
+              -Jwrites="$WRITES" \
+              -Jconfirm_writes="$CONFIRM_WRITES" \
+              -Jexports="$EXPORTS"
+          else
+            # For the shared-session profile the previous step has put its session in SESSION_COOKIES.
+            if [ "$AUTH" = session_cookies ]; then export SESSION_COOKIES="$SUPPLIED_COOKIES"; fi
+            HEAP="-Xms256m -Xmx512m" "$JMETER_HOME/bin/jmeter" -n \
+              -t source/tests/perf/jmeter/console-5-users.jmx \
+              -l "$results/results.jtl" \
+              -j "$results/jmeter.log" \
+              -Jconsole_url="$URL" \
+              -Jusers="$USERS" \
+              -Jduration="$DURATION" \
+              -Jrampup="$RAMPUP" \
+              -Jthink_ms="$THINK" \
+              -Jthink_var_ms="$THINK_VAR" \
+              -Joperators="${OPERATORS:-operator.full@onengo.local}"
+          fi
+
+      - name: Check the results against the targets
+        env:
+          USERS: ${{ inputs.users }}
+          PEAK: ${{ needs.check.outputs.peak }}
+          REPORT_ONLY: ${{ needs.check.outputs.report_only }}
+          DRIFT: ${{ needs.check.outputs.drift }}
+        run: |
+          set -euo pipefail
+          plans=source/tests/perf/jmeter
+          # --public: a failed request is shown by its response code only, never by what the server sent.
+          args=(--public --expect-users "$USERS")
+          if [ "$APP" = main ]; then
+            # AUTH-01 is the sign-in each member does once; anonymous visitors do not sign in.
+            args+=(--thresholds "$plans/thresholds-main.json" --title "Main app, $PROFILE profile" --signin-label AUTH-01
+                   --work-prefix "SHELL-,REC-,FIN-,RPT-,WRITE-" --max-users "$PEAK")
+          else
+            # AUTH-05 (the session check) runs once per user in every profile, so every user must pass it.
+            args+=(--thresholds "$plans/thresholds.json" --title "Console, $PROFILE profile" --max-users 5)
+          fi
+          if [ -n "$REPORT_ONLY" ]; then args+=(--report-only-p95); fi
+          if [ -n "$DRIFT" ]; then args+=(--drift-pct "$DRIFT"); fi
+          node "$plans/check-results.mjs" "$RUNNER_TEMP/perf-results/results.jtl" "${args[@]}"
+
+      - name: Remove the results and the test plans
+        if: always()
+        run: rm -rf source "$RUNNER_TEMP/perf-results" "$RUNNER_TEMP/jmeter.tgz"

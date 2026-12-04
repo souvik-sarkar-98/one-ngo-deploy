@@ -29,6 +29,11 @@ on:
         description: 'Release in the source repository: 1.2.0-develop.N for stage, 1.2.0 for prod'
         required: true
         type: string
+      deploy_console:
+        description: 'Also deploy the operator console (off = deploy the main app only)'
+        required: false
+        type: boolean
+        default: false
 
 run-name: Deploy ${{ inputs.version }} to ${{ inputs.target }}
 
@@ -78,6 +83,7 @@ jobs:
     with:
       environment: ${{ inputs.target }}
       version: ${{ inputs.version }}
+      deploy_console: ${{ inputs.deploy_console }}
     secrets: inherit
 
   prod:
@@ -92,6 +98,7 @@ jobs:
       environment: ${{ inputs.target }}
       version: ${{ inputs.version }}
       require_stage_proof: true
+      deploy_console: ${{ inputs.deploy_console }}
     secrets: inherit
 
   # Deletes copies that are not serving. A failure here does not block the tag:
@@ -111,6 +118,9 @@ jobs:
 
   # Pushes stage/<version> or prod/<version>, only when that deploy succeeded.
   # Re-deploying a version that already has its tag leaves the tag as it is.
+  # current/<target> moves to every successful deploy, an earlier release
+  # included, so it always names the release serving that target. The Managed
+  # indexes workflow builds with that release.
   record:
     name: Record the deploy
     needs: [check, stage, prod]
@@ -129,12 +139,16 @@ jobs:
         run: |
           set -euo pipefail
           git fetch --tags --force --quiet
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          run_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
           if git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then
             echo "Tag $TAG already exists; leaving it."
           else
-            git config user.name "github-actions[bot]"
-            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git tag -a "$TAG" -m "Deployed $VERSION to $TARGET" -m "Source commit: $SOURCE_SHA" -m "Run: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+            git tag -a "$TAG" -m "Deployed $VERSION to $TARGET" -m "Source commit: $SOURCE_SHA" -m "Run: $run_url"
             git push origin "refs/tags/$TAG"
           fi
-          echo "### Recorded: \`$TAG\` (source \`${SOURCE_SHA::10}\`)" >> "$GITHUB_STEP_SUMMARY"
+          # The subject line is the version alone: managed-indexes.yml reads it.
+          git tag -f -a "current/$TARGET" -m "$VERSION" -m "Source commit: $SOURCE_SHA" -m "Run: $run_url"
+          git push -f origin "refs/tags/current/$TARGET"
+          echo "### Recorded: \`$TAG\` (source \`${SOURCE_SHA::10}\`); \`current/$TARGET\` now names it" >> "$GITHUB_STEP_SUMMARY"

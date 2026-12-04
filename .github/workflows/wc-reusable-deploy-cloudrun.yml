@@ -29,6 +29,11 @@ on:
         required: false
         type: string
         default: 'onengo'
+      deploy_console:
+        description: 'Also deploy the operator console. Defaults to false.'
+        required: false
+        type: boolean
+        default: false
       console_service:
         description: 'Cloud Run service for the console. Defaults to onengo-console.'
         required: false
@@ -71,6 +76,7 @@ jobs:
       REGION: ${{ inputs.gcp_region || vars.GCP_REGION || 'asia-south1' }}
       MAIN_SERVICE: ${{ inputs.main_service }}
       CONSOLE_SERVICE: ${{ inputs.console_service }}
+      DEPLOY_CONSOLE: ${{ inputs.deploy_console }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -88,10 +94,12 @@ jobs:
       - name: Refuse retired variable names
         run: bash .github/scripts/check-retired-names.sh .github bundle/main/app.yaml bundle/console/app.yaml
 
-      - name: Stage both images
+      - name: Stage the images
         run: |
           node .github/scripts/stage-cloud-run.mjs bundle/main .deploy/main
-          node .github/scripts/stage-cloud-run.mjs bundle/console .deploy/console
+          if [[ "$DEPLOY_CONSOLE" == "true" ]]; then
+            node .github/scripts/stage-cloud-run.mjs bundle/console .deploy/console
+          fi
 
       - name: Sign in to Google Cloud
         uses: ./.github/actions/google-auth
@@ -121,11 +129,12 @@ jobs:
         run: node .github/scripts/store-config.mjs
 
       - name: Store the console settings in Secret Manager
+        if: inputs.deploy_console
         env:
           RUNTIME_SA: ${{ vars.CONSOLE_SERVICE_ACCOUNT }}
           SECRET_ID: ngo-console-${{ inputs.environment }}-config
           CONFIG_NAMES: CONSOLE_SYSTEM_DATABASE_URL,CONSOLE_RUNTIME_DATABASE_URL,CONSOLE_ENCRYPTION_KEY,ENCRYPTION_KEY,CONSOLE_INTERNAL_TOKEN_SECRET
-          CONFIG_OPTIONAL: CONSOLE_OIDC_CLIENT_SECRET,DB_CA_CERT
+          CONFIG_OPTIONAL: CONSOLE_OIDC_CLIENT_SECRET,DB_CA_CERT,CONSOLE_TICK_SECRET
           DB_CA_CERT: ${{ secrets.DB_CA_CERT }}
           CONSOLE_SYSTEM_DATABASE_URL: ${{ secrets.CONSOLE_SYSTEM_DATABASE_URL }}
           CONSOLE_RUNTIME_DATABASE_URL: ${{ secrets.CONSOLE_RUNTIME_DATABASE_URL }}
@@ -133,6 +142,7 @@ jobs:
           ENCRYPTION_KEY: ${{ secrets.ENCRYPTION_KEY }}
           CONSOLE_INTERNAL_TOKEN_SECRET: ${{ secrets.CONSOLE_INTERNAL_TOKEN_SECRET }}
           CONSOLE_OIDC_CLIENT_SECRET: ${{ secrets.CONSOLE_OIDC_CLIENT_SECRET }}
+          CONSOLE_TICK_SECRET: ${{ secrets.CONSOLE_TICK_SECRET }}
         run: node .github/scripts/store-config.mjs
 
       # Cloud Run names allow only lowercase letters, digits and hyphens, so
@@ -151,7 +161,9 @@ jobs:
               --format='value(status.traffic[0].revisionName)' 2>/dev/null || true
           }
           echo "PREVIOUS_MAIN=$(serving "$MAIN_SERVICE")" >> "$GITHUB_ENV"
-          echo "PREVIOUS_CONSOLE=$(serving "$CONSOLE_SERVICE")" >> "$GITHUB_ENV"
+          if [[ "$DEPLOY_CONSOLE" == "true" ]]; then
+            echo "PREVIOUS_CONSOLE=$(serving "$CONSOLE_SERVICE")" >> "$GITHUB_ENV"
+          fi
 
       - name: Deploy new revisions without traffic
         env:
@@ -162,9 +174,16 @@ jobs:
           OIDC_ISSUER: ${{ vars.CONSOLE_OIDC_ISSUER }}
           OIDC_CLIENT_ID: ${{ vars.CONSOLE_OIDC_CLIENT_ID }}
           OIDC_AUDIENCE: ${{ vars.CONSOLE_OIDC_AUDIENCE }}
+          OIDC_MFA_AMR: ${{ vars.CONSOLE_OIDC_MFA_AMR }}
           CONSOLE_IAP_AUDIENCE: ${{ vars.CONSOLE_IAP_AUDIENCE }}
         run: |
           set -euo pipefail
+          # The console refuses to start in production without it. --set-env-vars splits on
+          # commas, so Cloud Run takes a single amr value here (mfa for Auth0).
+          if [[ "$DEPLOY_CONSOLE" == "true" ]] && ! [[ "$OIDC_MFA_AMR" =~ ^[A-Za-z0-9_.:-]+$ ]]; then
+            echo "::error::Set the CONSOLE_OIDC_MFA_AMR variable on $ENVIRONMENT to one amr value, for example mfa."
+            exit 1
+          fi
           deploy() {
             local name="$1" source="$2" sa="$3" concurrency="$4" env_vars="$5"
             # --no-traffic only applies to a service that already exists. A first deploy
@@ -193,8 +212,10 @@ jobs:
           console_url="${CONSOLE_PUBLIC_BASE_URL:-https://pending.invalid}"
           deploy "$MAIN_SERVICE" .deploy/main "$MAIN_SA" 40 \
             "NODE_ENV=production,INSTALLATION_MODE=one-ngo,GOOGLE_CLOUD_PROJECT=${PROJECT},SECRET_CONFIG_ID=ngo-${ENVIRONMENT}-config,PUBLIC_BASE_URL=${main_url},DATABASE_POOL_SIZE=3,BREACHED_PASSWORD_CHECK=online,MEMORY_ALERT_MB=300"
-          deploy "$CONSOLE_SERVICE" .deploy/console "$CONSOLE_SA" 20 \
-            "NODE_ENV=production,INSTALLATION_MODE=one-ngo,GOOGLE_CLOUD_PROJECT=${PROJECT},SECRET_CONFIG_ID=ngo-console-${ENVIRONMENT}-config,CONSOLE_PUBLIC_BASE_URL=${console_url},CONSOLE_OIDC_ISSUER=${OIDC_ISSUER},CONSOLE_OIDC_CLIENT_ID=${OIDC_CLIENT_ID},CONSOLE_OIDC_AUDIENCE=${OIDC_AUDIENCE},CONSOLE_IAP_AUDIENCE=${CONSOLE_IAP_AUDIENCE}"
+          if [[ "$DEPLOY_CONSOLE" == "true" ]]; then
+            deploy "$CONSOLE_SERVICE" .deploy/console "$CONSOLE_SA" 20 \
+              "NODE_ENV=production,INSTALLATION_MODE=one-ngo,GOOGLE_CLOUD_PROJECT=${PROJECT},SECRET_CONFIG_ID=ngo-console-${ENVIRONMENT}-config,CONSOLE_PUBLIC_BASE_URL=${console_url},CONSOLE_OIDC_ISSUER=${OIDC_ISSUER},CONSOLE_OIDC_CLIENT_ID=${OIDC_CLIENT_ID},CONSOLE_OIDC_AUDIENCE=${OIDC_AUDIENCE},CONSOLE_OIDC_MFA_AMR=${OIDC_MFA_AMR},CONSOLE_IAP_AUDIENCE=${CONSOLE_IAP_AUDIENCE}"
+          fi
 
       - name: Curl /health on the new revisions
         run: |
@@ -204,14 +225,18 @@ jobs:
               | node -e 'let s="";process.stdin.on("data",d=>s+=d);process.stdin.on("end",()=>{const hit=(JSON.parse(s).status.traffic??[]).find(t=>t.tag==="candidate");if(!hit||!hit.url){process.stderr.write("No candidate URL\n");process.exit(1);}process.stdout.write(hit.url);})'
           }
           node .github/scripts/smoke-test.mjs main "$(candidate "$MAIN_SERVICE")"
-          node .github/scripts/smoke-test.mjs console "$(candidate "$CONSOLE_SERVICE")"
+          if [[ "$DEPLOY_CONSOLE" == "true" ]]; then
+            node .github/scripts/smoke-test.mjs console "$(candidate "$CONSOLE_SERVICE")"
+          fi
 
       - name: Move traffic to the new revisions
         id: promote
         run: |
           set -euo pipefail
           gcloud run services update-traffic "$MAIN_SERVICE" --project "$PROJECT" --region "$REGION" --to-latest --quiet
-          gcloud run services update-traffic "$CONSOLE_SERVICE" --project "$PROJECT" --region "$REGION" --to-latest --quiet
+          if [[ "$DEPLOY_CONSOLE" == "true" ]]; then
+            gcloud run services update-traffic "$CONSOLE_SERVICE" --project "$PROJECT" --region "$REGION" --to-latest --quiet
+          fi
 
       - name: Curl /health on the public addresses
         id: urls
@@ -224,11 +249,13 @@ jobs:
             gcloud run services describe "$1" --project "$PROJECT" --region "$REGION" --format='value(status.url)'
           }
           main="${PUBLIC_BASE_URL:-$(service_url "$MAIN_SERVICE")}"
-          console="${CONSOLE_PUBLIC_BASE_URL:-$(service_url "$CONSOLE_SERVICE")}"
           node .github/scripts/smoke-test.mjs main "$main"
-          node .github/scripts/smoke-test.mjs console "$console"
           echo "public_url=$main" >> "$GITHUB_OUTPUT"
-          echo "console_url=$console" >> "$GITHUB_OUTPUT"
+          if [[ "$DEPLOY_CONSOLE" == "true" ]]; then
+            console="${CONSOLE_PUBLIC_BASE_URL:-$(service_url "$CONSOLE_SERVICE")}"
+            node .github/scripts/smoke-test.mjs console "$console"
+            echo "console_url=$console" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Move traffic back to the previous revisions
         if: failure() && (steps.promote.outcome == 'success' || steps.promote.outcome == 'failure')
@@ -242,7 +269,9 @@ jobs:
             fi
           }
           back "$MAIN_SERVICE" "$PREVIOUS_MAIN"
-          back "$CONSOLE_SERVICE" "$PREVIOUS_CONSOLE"
+          if [[ "$DEPLOY_CONSOLE" == "true" ]]; then
+            back "$CONSOLE_SERVICE" "$PREVIOUS_CONSOLE"
+          fi
 
       # Keeps only the currently serving revision and removes older non-serving ones
       - name: Delete older revisions
@@ -271,7 +300,9 @@ jobs:
             done
           }
           prune "$MAIN_SERVICE"
-          prune "$CONSOLE_SERVICE"
+          if [[ "$DEPLOY_CONSOLE" == "true" ]]; then
+            prune "$CONSOLE_SERVICE"
+          fi
 
       - name: Ensure the hourly tick
         if: success()
@@ -291,6 +322,30 @@ jobs:
             gcloud scheduler jobs create http ngo-tick "${common[@]}" --headers "Authorization=Bearer ${TICK_SECRET}" --quiet
           fi
 
+      # The console scales to zero, so its scheduled suspends and reactivations, and its retention, need a caller.
+      # Every 30 minutes: each wake bills about 15 minutes of idle instance.
+      - name: Ensure the console tick
+        if: success() && inputs.deploy_console
+        env:
+          CONSOLE_TICK_SECRET: ${{ secrets.CONSOLE_TICK_SECRET }}
+          CONSOLE_URL: ${{ steps.urls.outputs.console_url }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$CONSOLE_TICK_SECRET" ]]; then
+            echo "::warning::Set the CONSOLE_TICK_SECRET secret on $ENVIRONMENT. Until then there is no ngo-console-tick job, and scheduled console changes run only while a console instance is up."
+            exit 0
+          fi
+          common=(
+            --project "$PROJECT" --location "$REGION"
+            --schedule "*/30 * * * *" --time-zone "Asia/Kolkata"
+            --uri "${CONSOLE_URL}/internal/tick" --http-method POST
+          )
+          if gcloud scheduler jobs describe ngo-console-tick --project "$PROJECT" --location "$REGION" >/dev/null 2>&1; then
+            gcloud scheduler jobs update http ngo-console-tick "${common[@]}" --update-headers "Authorization=Bearer ${CONSOLE_TICK_SECRET}" --quiet
+          else
+            gcloud scheduler jobs create http ngo-console-tick "${common[@]}" --headers "Authorization=Bearer ${CONSOLE_TICK_SECRET}" --quiet
+          fi
+
       # The bundle and the staged images are build output of a private repository.
       - name: Remove the bundle
         if: always()
@@ -306,8 +361,12 @@ jobs:
             echo "- Release version: \`${{ inputs.version }}\` (source commit \`${SOURCE_SHA::10}\`)"
             echo "- Revision suffix: \`$REVISION_SUFFIX\`"
             echo "- Previous main revision: \`${PREVIOUS_MAIN:-none}\`"
-            echo "- Previous console revision: \`${PREVIOUS_CONSOLE:-none}\`"
             echo "- Public app: ${{ steps.urls.outputs.public_url }}"
-            echo "- Public console: ${{ steps.urls.outputs.console_url }}"
+            if [[ "$DEPLOY_CONSOLE" == "true" ]]; then
+              echo "- Previous console revision: \`${PREVIOUS_CONSOLE:-none}\`"
+              echo "- Public console: ${{ steps.urls.outputs.console_url }}"
+            else
+              echo "- Console: not deployed (deploy_console is off)"
+            fi
             echo "- To go back, run Deploy for $ENVIRONMENT with the previous release version. The database is not rolled back."
           } >> "$GITHUB_STEP_SUMMARY"
