@@ -122,6 +122,7 @@ jobs:
     with:
       environment: ${{ inputs.target }}
       dry_run: false
+      stale_days: 0
     secrets: inherit
 
   # Pushes stage/<version> or prod/<version>, only when that deploy succeeded.
