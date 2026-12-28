@@ -1,40 +1,72 @@
 #!/usr/bin/env bash
 #
-# Deletes stale files from the App Engine staging bucket.
-# Used by .github/workflows/cleanup.yml.
+# Deletes uploaded source files from the bucket this environment deploys through.
+# Used by .github/workflows/wc-reusable-cleanup.yml.
+#
+#   stage  Cloud Run source uploads   run-sources-<project>-<region>
+#   prod   App Engine staging files   staging.<project>.appspot.com
 #
 # Required variables:
 #   GCP_PROJECT_ID  Target project.
-#   STALE_DAYS      Age threshold in days.
+#   GCP_REGION      Region the Cloud Run services run in.
+#   TARGET_ENV      stage or prod.
+#   STALE_DAYS      Delete files older than this many days. 0 deletes everything.
 #   DRY_RUN         "true" reports without deleting.
 #
 # Appends to cleanup-summary.md and writes gcs_deleted to $GITHUB_OUTPUT.
-# The count is how many files were deleted. A dry run deletes none.
 
 set -euo pipefail
 
 echo "" >> cleanup-summary.md
-echo "## Staging bucket" >> cleanup-summary.md
+echo "## Source buckets" >> cleanup-summary.md
 
-STAGING_BUCKET="staging.${GCP_PROJECT_ID}.appspot.com"
-CUTOFF_DATE=$(date -u -d "${STALE_DAYS} days ago" '+%Y-%m-%dT%H:%M:%SZ' 2>/dev/null \
-  || date -u -v-"${STALE_DAYS}d" '+%Y-%m-%dT%H:%M:%SZ')
-
-STALE_FILES=$(gsutil ls -l "gs://${STAGING_BUCKET}/**" 2>/dev/null \
-  | awk -v cutoff="$CUTOFF_DATE" 'NF==3 && $2 < cutoff {print $3}' \
-  || echo "")
-
-COUNT=$(printf '%s\n' "$STALE_FILES" | grep -c '[^[:space:]]' || true)
-COUNT=${COUNT:-0}
-echo "| ${STAGING_BUCKET} | Files older than ${STALE_DAYS} days: ${COUNT} |" >> cleanup-summary.md
+err=$(mktemp)
+trap 'rm -f "$err"' EXIT
 
 DELETED=0
-if [[ -n "$STALE_FILES" && "$DRY_RUN" == "false" ]]; then
+FAILED=0
+
+finish() {
+  echo "gcs_deleted=$DELETED" >> "$GITHUB_OUTPUT"
+  exit "$FAILED"
+}
+
+fail() {
+  echo "::error::$1 $(tr '\n' ' ' < "$err")"
+  echo "_${1}_" >> cleanup-summary.md
+  FAILED=1
+}
+
+case "$TARGET_ENV" in
+  stage) BUCKET="run-sources-${GCP_PROJECT_ID}-${GCP_REGION}" ;;
+  prod)  BUCKET="staging.${GCP_PROJECT_ID}.appspot.com" ;;
+  *) echo "_No bucket is set for '$TARGET_ENV'; nothing deleted._" >> cleanup-summary.md; finish ;;
+esac
+
+CUTOFF_DATE=$(date -u -d "${STALE_DAYS} days ago" '+%Y-%m-%dT%H:%M:%SZ')
+
+if ! LISTING=$(gsutil ls -l "gs://${BUCKET}/**" 2>"$err"); then
+  if grep -q 'matched no objects' "$err"; then
+    LISTING=""
+  else
+    fail "Could not list gs://${BUCKET}."
+    finish
+  fi
+fi
+
+STALE_FILES=$(awk -v cutoff="$CUTOFF_DATE" 'NF==3 && $2 <= cutoff {print $3}' <<<"$LISTING")
+COUNT=$(grep -c '^gs://' <<<"$STALE_FILES" || true)
+echo "| $BUCKET | Files to delete: $COUNT |" >> cleanup-summary.md
+
+if [[ "$DRY_RUN" == "false" ]]; then
   while read -r f; do
-    if [[ -n "$f" ]] && gsutil rm "$f" 2>/dev/null; then
+    [[ -z "$f" ]] && continue
+    if gsutil rm "$f" 2>"$err"; then
       DELETED=$(( DELETED + 1 ))
+    else
+      fail "Could not delete $f."
     fi
   done <<< "$STALE_FILES"
 fi
 
-echo "gcs_deleted=$DELETED" >> "$GITHUB_OUTPUT"
+finish
