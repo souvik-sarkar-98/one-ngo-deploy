@@ -24,7 +24,10 @@ on:
         description: 'Environment to deploy to'
         required: true
         type: choice
-        options: [prod]
+        # Stage env is moved to render
+        # options: [stage, prod]
+        options:
+          - prod
       version:
         description: 'Release in the source repository: 1.2.0-develop.N for stage, 1.2.0 for prod'
         required: true
@@ -71,7 +74,8 @@ jobs:
             exit 1
           fi
           echo "### Deploy request: \`$VERSION\` to $TARGET" >> "$GITHUB_STEP_SUMMARY"
-
+        
+  # Stage env is moved to render
   # stage:
   #   name: Stage (Cloud Run)
   #   needs: check
@@ -105,8 +109,12 @@ jobs:
   # record does not need this job. The environment's reviewers may be asked again.
   cleanup:
     name: Clean up after deploy
-    needs: [check, stage, prod]
-    if: always() && needs.check.result == 'success' && (needs.stage.result == 'success' || needs.prod.result == 'success')
+    # Stage env is moved to render
+    # needs: [check, stage, prod]
+    needs: [check, prod]
+    # Stage env is moved to render
+    # if: always() && needs.check.result == 'success' && (needs.stage.result == 'success' || needs.prod.result == 'success')
+    if: always() && needs.check.result == 'success' && (needs.prod.result == 'success')
     permissions:
       contents: read
       id-token: write
@@ -123,8 +131,8 @@ jobs:
   # indexes workflow builds with that release.
   record:
     name: Record the deploy
-    needs: [check, stage, prod]
-    if: always() && needs.check.result == 'success' && (needs.stage.result == 'success' || needs.prod.result == 'success')
+    needs: [check, prod]
+    if: always() && needs.check.result == 'success' && (needs.prod.result == 'success')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -135,7 +143,7 @@ jobs:
           TAG: ${{ inputs.target }}/${{ inputs.version }}
           TARGET: ${{ inputs.target }}
           VERSION: ${{ inputs.version }}
-          SOURCE_SHA: ${{ needs.stage.outputs.source-sha || needs.prod.outputs.source-sha }}
+          SOURCE_SHA: ${{ needs.prod.outputs.source-sha }}
         run: |
           set -euo pipefail
           git fetch --tags --force --quiet
