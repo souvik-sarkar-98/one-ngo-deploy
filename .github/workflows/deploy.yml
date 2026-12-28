@@ -24,7 +24,7 @@ on:
         description: 'Environment to deploy to'
         required: true
         type: choice
-        options: [stage, prod]
+        options: [prod]
       version:
         description: 'Release in the source repository: 1.2.0-develop.N for stage, 1.2.0 for prod'
         required: true
@@ -72,19 +72,19 @@ jobs:
           fi
           echo "### Deploy request: \`$VERSION\` to $TARGET" >> "$GITHUB_STEP_SUMMARY"
 
-  stage:
-    name: Stage (Cloud Run)
-    needs: check
-    if: inputs.target == 'stage'
-    permissions:
-      contents: read
-      id-token: write
-    uses: ./.github/workflows/wc-reusable-deploy-cloudrun.yml
-    with:
-      environment: ${{ inputs.target }}
-      version: ${{ inputs.version }}
-      deploy_console: ${{ inputs.deploy_console }}
-    secrets: inherit
+  # stage:
+  #   name: Stage (Cloud Run)
+  #   needs: check
+  #   if: inputs.target == 'stage'
+  #   permissions:
+  #     contents: read
+  #     id-token: write
+  #   uses: ./.github/workflows/wc-reusable-deploy-cloudrun.yml
+  #   with:
+  #     environment: ${{ inputs.target }}
+  #     version: ${{ inputs.version }}
+  #     deploy_console: ${{ inputs.deploy_console }}
+  #   secrets: inherit
 
   prod:
     name: Production (App Engine)
