@@ -36,6 +36,6 @@ jobs:
     uses: ./.github/workflows/wc-reusable-cleanup.yml
     with:
       environment: ${{ inputs.target }}
-      stale_days: ${{ inputs.stale_days }}
+      stale_days: ${{ fromJSON(inputs.stale_days) }}
       dry_run: ${{ inputs.dry_run }}
     secrets: inherit
