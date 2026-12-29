@@ -48,6 +48,10 @@ CUTOFF_DATE=$(date -u -d "${STALE_DAYS} days ago" '+%Y-%m-%dT%H:%M:%SZ')
 if ! LISTING=$(gsutil ls -l "gs://${BUCKET}/**" 2>"$err"); then
   if grep -q 'matched no objects' "$err"; then
     LISTING=""
+  elif grep -qiE 'BucketNotFoundException|bucket does not exist' "$err"; then
+    echo "::warning::Bucket gs://${BUCKET} does not exist; skipping stale-file cleanup."
+    echo "| $BUCKET | Bucket does not exist; cleanup skipped |" >> cleanup-summary.md
+    finish
   else
     fail "Could not list gs://${BUCKET}."
     finish
