@@ -7,7 +7,7 @@ import test from 'node:test';
 
 const script = new URL('./stage-app-engine.mjs', import.meta.url);
 
-async function stageManifest(manifest, service, env = {}) {
+async function stageManifest(manifest, service, secretConfigId, env = {}) {
   const root = await mkdtemp(join(tmpdir(), 'stage-app-engine-'));
   const src = join(root, 'source');
   const dest = join(root, 'output');
@@ -15,7 +15,7 @@ async function stageManifest(manifest, service, env = {}) {
   await writeFile(join(src, 'app.yaml'), manifest);
   await writeFile(join(src, 'dist', 'package.json'), '{}');
   try {
-    execFileSync(process.execPath, [script.pathname, src, dest, service], {
+    execFileSync(process.execPath, [script.pathname, src, dest, service, secretConfigId], {
       env: { ...process.env, ...env },
       stdio: 'pipe',
     });
@@ -27,21 +27,28 @@ async function stageManifest(manifest, service, env = {}) {
 
 test('replaces an existing service and fills manifest placeholders', async () => {
   const result = await stageManifest(
-    'runtime: nodejs22\nservice: default\nenv_variables:\n  PUBLIC_BASE_URL: REPLACE_WITH_PUBLIC_BASE_URL\n',
+    'runtime: nodejs22\nservice: default\nenv_variables:\n  PUBLIC_BASE_URL: REPLACE_WITH_PUBLIC_BASE_URL\n  SECRET_CONFIG_ID: ngo-prod-config\n',
     'stage',
+    'ngo-stage-config',
     { REPLACE_WITH_PUBLIC_BASE_URL: 'https://stage.example.test' },
   );
 
   assert.match(result, /^service: stage$/m);
   assert.doesNotMatch(result, /^service: default$/m);
   assert.match(result, /PUBLIC_BASE_URL: "https:\/\/stage\.example\.test"/);
+  assert.match(result, /^  SECRET_CONFIG_ID: ngo-stage-config$/m);
 });
 
 test('adds a service when the source manifest omits it', async () => {
-  const result = await stageManifest('runtime: nodejs22\n', 'stage');
+  const result = await stageManifest(
+    'runtime: nodejs22\nenv_variables:\n  SECRET_CONFIG_ID: ngo-prod-config\n',
+    'stage-console',
+    'ngo-console-stage-config',
+  );
 
   assert.equal((result.match(/^service:/gm) ?? []).length, 1);
-  assert.match(result, /^service: stage$/m);
+  assert.match(result, /^service: stage-console$/m);
+  assert.match(result, /^  SECRET_CONFIG_ID: ngo-console-stage-config$/m);
 });
 
 test('rejects an invalid App Engine service name', async () => {
@@ -51,7 +58,7 @@ test('rejects an invalid App Engine service name', async () => {
   await mkdir(join(src, 'dist'), { recursive: true });
   await writeFile(join(src, 'app.yaml'), 'runtime: nodejs22\n');
   try {
-    const result = spawnSync(process.execPath, [script.pathname, src, dest, 'Stage'], {
+    const result = spawnSync(process.execPath, [script.pathname, src, dest, 'Stage', 'ngo-stage-config'], {
       encoding: 'utf8',
     });
     assert.notEqual(result.status, 0);
