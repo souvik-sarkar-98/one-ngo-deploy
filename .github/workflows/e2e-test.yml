@@ -3,7 +3,7 @@ name: Browser tests
 # Browser (Playwright) tests against an environment that is already deployed.
 # Run by hand from the Actions tab. Deploy does not start it.
 #
-#   environment  stage   the Cloud Run environment
+#   environment  stage   the App Engine service environment
 #                prod    the App Engine environment (suite "selected" only). The
 #                        job runs in the prod environment, so it waits for a
 #                        reviewer on "prod" like a deploy.

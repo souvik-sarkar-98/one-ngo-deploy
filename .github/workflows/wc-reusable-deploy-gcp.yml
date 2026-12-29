@@ -22,7 +22,7 @@ name: '[WC_Reusable] Deploy GCP App Engine'
 #   5. Curl GET /health on the new versions. Nothing else is checked here.
 #   6. Move traffic to the new versions.
 #   7. Curl GET /health on the public addresses. If that fails, move traffic back.
-#   8. Deploy cron.yaml.
+#   8. Deploy cron.yaml for production only; stage keeps its Cloud Scheduler jobs.
 # Browser tests are not part of this workflow. Run them from the source
 # repository's "Browser tests" workflow.
 
@@ -47,13 +47,23 @@ on:
         required: false
         type: boolean
         default: false
+      main_service:
+        description: 'App Engine service for the main app. Defaults to default.'
+        required: false
+        type: string
+        default: default
+      console_service:
+        description: 'App Engine service for the console. Defaults to console.'
+        required: false
+        type: string
+        default: console
     outputs:
       source-sha:
         description: 'Commit the release was built from'
         value: ${{ jobs.deploy.outputs.source_sha }}
 
 concurrency:
-  group: deploy-${{ inputs.environment }}
+  group: appengine-deploy-${{ vars.GCP_PROJECT_ID }}
   cancel-in-progress: false
 
 permissions:
@@ -72,6 +82,8 @@ jobs:
       ENVIRONMENT: ${{ inputs.environment }}
       PROJECT: ${{ vars.GCP_PROJECT_ID }}
       DEPLOY_CONSOLE: ${{ inputs.deploy_console }}
+      MAIN_SERVICE: ${{ inputs.main_service }}
+      CONSOLE_SERVICE: ${{ inputs.console_service }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -101,7 +113,7 @@ jobs:
         env:
           REPLACE_WITH_SERVICE_ACCOUNT: ${{ vars.SERVICE_ACCOUNT }}
           REPLACE_WITH_PUBLIC_BASE_URL: ${{ vars.PUBLIC_BASE_URL }}
-        run: node .github/scripts/stage-app-engine.mjs bundle/main .deploy/main
+        run: node .github/scripts/stage-app-engine.mjs bundle/main .deploy/main "$MAIN_SERVICE"
 
       - name: Fill the console service manifest
         if: inputs.deploy_console
@@ -113,7 +125,7 @@ jobs:
           REPLACE_WITH_CONSOLE_OIDC_AUDIENCE: ${{ vars.CONSOLE_OIDC_AUDIENCE }}
           REPLACE_WITH_CONSOLE_OIDC_MFA_AMR: ${{ vars.CONSOLE_OIDC_MFA_AMR }}
           REPLACE_WITH_CONSOLE_IAP_AUDIENCE: ${{ vars.CONSOLE_IAP_AUDIENCE }}
-        run: node .github/scripts/stage-app-engine.mjs bundle/console .deploy/console
+        run: node .github/scripts/stage-app-engine.mjs bundle/console .deploy/console "$CONSOLE_SERVICE"
 
       - name: Sign in to Google Cloud
         uses: ./.github/actions/google-auth
@@ -137,9 +149,9 @@ jobs:
             gcloud app versions list --service="$1" --project "$PROJECT" \
               --filter="traffic_split>0" --sort-by="~traffic_split" --format="value(version.id)" 2>/dev/null | head -n 1 || true
           }
-          echo "PREVIOUS_MAIN=$(serving default)" >> "$GITHUB_ENV"
+          echo "PREVIOUS_MAIN=$(serving "$MAIN_SERVICE")" >> "$GITHUB_ENV"
           if [ "$DEPLOY_CONSOLE" = true ]; then
-            echo "PREVIOUS_CONSOLE=$(serving console)" >> "$GITHUB_ENV"
+            echo "PREVIOUS_CONSOLE=$(serving "$CONSOLE_SERVICE")" >> "$GITHUB_ENV"
           fi
 
       # Runs once per release, with the owner login. Old code keeps serving while
@@ -202,17 +214,17 @@ jobs:
             fi
             echo "$url"
           }
-          node .github/scripts/smoke-test.mjs main "$(version_url default)"
+          node .github/scripts/smoke-test.mjs main "$(version_url "$MAIN_SERVICE")"
           if [ "$DEPLOY_CONSOLE" = true ]; then
-            node .github/scripts/smoke-test.mjs console "$(version_url console)"
+            node .github/scripts/smoke-test.mjs console "$(version_url "$CONSOLE_SERVICE")"
           fi
 
       - name: Move traffic to the new versions
         id: promote
         run: |
-          gcloud app services set-traffic default --splits="$VERSION=1" --project "$PROJECT" --quiet
+          gcloud app services set-traffic "$MAIN_SERVICE" --splits="$VERSION=1" --project "$PROJECT" --quiet
           if [ "$DEPLOY_CONSOLE" = true ]; then
-            gcloud app services set-traffic console --splits="$VERSION=1" --project "$PROJECT" --quiet
+            gcloud app services set-traffic "$CONSOLE_SERVICE" --splits="$VERSION=1" --project "$PROJECT" --quiet
           fi
 
       - name: Curl /health on the public addresses
@@ -237,14 +249,15 @@ jobs:
               echo "::warning::No previous version of $1 to return to. This was its first deploy."
             fi
           }
-          back default "$PREVIOUS_MAIN"
+          back "$MAIN_SERVICE" "$PREVIOUS_MAIN"
           if [ "$DEPLOY_CONSOLE" = true ]; then
-            back console "$PREVIOUS_CONSOLE"
+            back "$CONSOLE_SERVICE" "$PREVIOUS_CONSOLE"
           fi
 
-      # cron.yaml calls /internal/tick on the default service hourly and on the
-      # console every 30 minutes, so it waits until both are known to be healthy.
-      - name: Deploy the scheduler
+      # cron.yaml is project-wide and targets production's default/console services.
+      # Stage uses its existing Cloud Scheduler jobs instead.
+      - name: Deploy the production scheduler
+        if: inputs.environment == 'prod'
         run: gcloud app deploy bundle/main/cron.yaml --project "$PROJECT" --quiet
 
       # The filled manifests hold settings, and the bundle is build output of a
@@ -262,8 +275,10 @@ jobs:
             echo "### App Engine deploy ($ENVIRONMENT)"
             echo "- Release version: \`${{ inputs.version }}\` (source commit \`${SOURCE_SHA::10}\`)"
             echo "- App Engine version: \`$VERSION\`"
+            echo "- Main App Engine service: \`$MAIN_SERVICE\`"
             echo "- Previous main version: \`${PREVIOUS_MAIN:-none}\`"
             if [ "$DEPLOY_CONSOLE" = true ]; then
+              echo "- Console App Engine service: \`$CONSOLE_SERVICE\`"
               echo "- Previous console version: \`${PREVIOUS_CONSOLE:-none}\`"
             else
               echo "- Console: not deployed (deploy_console is off)"

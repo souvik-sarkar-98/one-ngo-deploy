@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
 #
-# Deletes Cloud Run revisions that serve no traffic, then deletes their
-# container images when no remaining revision uses them. The image is what
-# costs storage; the revision record is not.
+# Deletes targeted Cloud Run revisions that serve no traffic, then deletes
+# their container images when no remaining revision uses them.
 #
 # A revision is kept when it has a share of traffic, or when its traffic cannot
 # be read. If none report traffic, the latest ready revision is kept.
@@ -39,9 +38,20 @@ if ! SERVICES_JSON=$(gcloud run services list \
   exit 0
 fi
 
-mapfile -t SERVICES < <(jq -r '.[].metadata.name // empty' <<<"$SERVICES_JSON")
+mapfile -t ALL_SERVICES < <(jq -r '.[].metadata.name // empty' <<<"$SERVICES_JSON")
+case "$TARGET_ENV" in
+  stage)
+    SERVICES=()
+    for SERVICE in "${ALL_SERVICES[@]}"; do
+      [[ "$SERVICE" == onengo || "$SERVICE" == onengo-console ]] && SERVICES+=("$SERVICE")
+    done
+    ;;
+  prod) SERVICES=() ;;
+  *) SERVICES=("${ALL_SERVICES[@]}") ;;
+esac
+
 if [[ ${#SERVICES[@]} -eq 0 ]]; then
-  echo "_No Cloud Run services found in ${GCP_REGION}._" >> cleanup-summary.md
+  echo "_No Cloud Run services to clean for $TARGET_ENV in ${GCP_REGION}._" >> cleanup-summary.md
   RUN_DELETED=0
   IMAGES_DELETED=0
   finish
