@@ -113,7 +113,8 @@ jobs:
         env:
           REPLACE_WITH_SERVICE_ACCOUNT: ${{ vars.SERVICE_ACCOUNT }}
           REPLACE_WITH_PUBLIC_BASE_URL: ${{ vars.PUBLIC_BASE_URL }}
-        run: node .github/scripts/stage-app-engine.mjs bundle/main .deploy/main "$MAIN_SERVICE"
+          SECRET_CONFIG_ID: ngo-${{ inputs.environment }}-config
+        run: node .github/scripts/stage-app-engine.mjs bundle/main .deploy/main "$MAIN_SERVICE" "$SECRET_CONFIG_ID"
 
       - name: Fill the console service manifest
         if: inputs.deploy_console
@@ -125,7 +126,8 @@ jobs:
           REPLACE_WITH_CONSOLE_OIDC_AUDIENCE: ${{ vars.CONSOLE_OIDC_AUDIENCE }}
           REPLACE_WITH_CONSOLE_OIDC_MFA_AMR: ${{ vars.CONSOLE_OIDC_MFA_AMR }}
           REPLACE_WITH_CONSOLE_IAP_AUDIENCE: ${{ vars.CONSOLE_IAP_AUDIENCE }}
-        run: node .github/scripts/stage-app-engine.mjs bundle/console .deploy/console "$CONSOLE_SERVICE"
+          SECRET_CONFIG_ID: ngo-console-${{ inputs.environment }}-config
+        run: node .github/scripts/stage-app-engine.mjs bundle/console .deploy/console "$CONSOLE_SERVICE" "$SECRET_CONFIG_ID"
 
       - name: Sign in to Google Cloud
         uses: ./.github/actions/google-auth
