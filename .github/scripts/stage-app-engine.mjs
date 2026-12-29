@@ -1,9 +1,13 @@
 import { cp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
-const [src, dest] = process.argv.slice(2);
-if (!src || !dest) {
-  console.error('Usage: node .github/scripts/stage-app-engine.mjs <server-dir> <dest>');
+const [src, dest, service] = process.argv.slice(2);
+if (!src || !dest || !service) {
+  console.error('Usage: node .github/scripts/stage-app-engine.mjs <server-dir> <dest> <service>');
+  process.exit(1);
+}
+if (!/^[a-z][a-z0-9-]{0,61}[a-z0-9]$|^[a-z]$/.test(service)) {
+  console.error(`Invalid App Engine service name: ${service}`);
   process.exit(1);
 }
 
@@ -19,7 +23,10 @@ if (missing.length > 0) {
   process.exit(1);
 }
 
-let resolved = manifest;
+const hasService = /^service:/m.test(manifest);
+let resolved = hasService
+  ? manifest.replace(/^service:[^\n]*$/m, `service: ${service}`)
+  : `service: ${service}\n${manifest}`;
 for (const token of tokens) resolved = resolved.replaceAll(token, JSON.stringify(process.env[token]));
 if (resolved.includes('REPLACE_WITH_')) {
   console.error('A placeholder was still present after substitution.');

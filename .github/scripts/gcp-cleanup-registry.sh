@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 #
-# Empties the Artifact Registry repository that this environment deploys through.
-# Used by .github/workflows/wc-reusable-cleanup.yml, after a finished deploy.
+# Empties the production App Engine Artifact Registry repository after deploy.
+# Stage leaves the shared Cloud Run repository untouched.
 #
 # Nothing else pulls these images. App Engine does not need them once a deploy is
 # complete, and Cloud Run serves from its own copy of a serving revision's image.
 #
-# Each environment empties only its own repository. Stage and prod share a
-# project, and this stops one from deleting an image the other is still deploying.
+# Stage and prod share a project. Stage does not delete registry images because
+# the Cloud Run repository may be shared with other workloads.
 #
 # Required variables:
 #   GCP_PROJECT_ID  Target project.
@@ -40,7 +40,7 @@ fail() {
 }
 
 case "$TARGET_ENV" in
-  stage) REPO=cloud-run-source-deploy ;;
+  stage) echo "_Stage cleanup leaves shared Cloud Run images untouched._" >> cleanup-summary.md; finish ;;
   prod)  REPO=gae-standard ;;
   *) echo "_No repository is set for '$TARGET_ENV'; nothing deleted._" >> cleanup-summary.md; finish ;;
 esac

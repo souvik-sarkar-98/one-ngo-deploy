@@ -17,12 +17,24 @@ set -euo pipefail
 
 echo "## App Engine versions ($TARGET_ENV)" >> cleanup-summary.md
 
-SERVICES=$(gcloud app services list \
+ALL_SERVICES=$(gcloud app services list \
   --project="$GCP_PROJECT_ID" \
   --format='value(id)' 2>/dev/null || echo "")
 
-if [[ -z "$SERVICES" ]]; then
+if [[ -z "$ALL_SERVICES" ]]; then
   echo "_No App Engine services found._" >> cleanup-summary.md
+  echo "gae_deleted=0" >> "$GITHUB_OUTPUT"
+  exit 0
+fi
+
+case "$TARGET_ENV" in
+  stage) SERVICES=$(grep -E '^(stage|stage-console)$' <<<"$ALL_SERVICES" || true) ;;
+  prod) SERVICES=$(grep -E '^(default|console)$' <<<"$ALL_SERVICES" || true) ;;
+  *) SERVICES="$ALL_SERVICES" ;;
+esac
+
+if [[ -z "$SERVICES" ]]; then
+  echo "_No App Engine services for $TARGET_ENV found._" >> cleanup-summary.md
   echo "gae_deleted=0" >> "$GITHUB_OUTPUT"
   exit 0
 fi

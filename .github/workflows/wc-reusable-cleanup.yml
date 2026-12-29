@@ -28,7 +28,7 @@ on:
         default: true
 
 concurrency:
-  group: deploy-${{ inputs.environment }}
+  group: appengine-deploy-${{ vars.GCP_PROJECT_ID }}
   cancel-in-progress: false
 
 permissions:

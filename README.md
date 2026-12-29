@@ -19,8 +19,13 @@ built bundle from the source repository's Releases, checks it, and deploys it.
    build both servers, attach `onengo-<version>.tgz` and its `.sha256` to a
    Release, then start `Deploy` here with `target` and `version`.
 2. `Deploy` checks the request, then runs the environment job:
-   - `stage`: Cloud Run, no reviewer.
+   - `stage`: App Engine service `stage` (and optionally `stage-console`), no reviewer.
    - `prod`: App Engine, after a reviewer on the `prod` environment approves.
+   The `stage` environment's `PUBLIC_BASE_URL` must resolve to App Engine
+   service `stage`; when deploying the console, `CONSOLE_PUBLIC_BASE_URL` must
+   resolve to `stage-console` (for example, through App Engine custom-domain
+   mappings). Stage does not deploy `cron.yaml`; its Cloud Scheduler jobs call
+   those URLs.
 3. Inside that job, [fetch-release](.github/actions/fetch-release/action.yml)
    gets a read-only token for the source repository, and refuses the bundle
    unless the Release and its files were made by `github-actions[bot]`, the
@@ -41,7 +46,10 @@ built bundle from the source repository's Releases, checks it, and deploys it.
   then choose the target and type a published version. Re-deploying a version
   gets fresh App Engine versions or Cloud Run revisions; the tag is left as is.
 - **Go back to an earlier release**: run `Deploy` again with that version. The database is not rolled back, so the earlier release must work with the current schema.
-- **Clean up**: a successful deploy deletes copies that are not serving, and untagged images no Cloud Run revision uses. To preview first, Actions, then `Cleanup`. Dry run is ticked until you clear it.
+- **Clean up**: a successful deploy prunes old non-serving App Engine versions.
+  Production also cleans its deployment artifacts; stage leaves shared
+  Cloud Run images untouched. To preview first, Actions, then `Cleanup`.
+  Dry run is ticked until you clear it.
 - **Browser tests**: Actions, then `Browser tests`, then choose the environment
   and the suite (`full` writes records, so stage only; `selected` is read-only).
   A prod run waits for a reviewer on `prod`. The tests come from the source
@@ -128,13 +136,18 @@ each click. In short, set:
 - **Environments:** `stage` and `prod`, both deployable from `main` only; `prod`
   with required reviewers (and self-review blocked when there are two or more).
   Add the variable `SOURCE_REPO` to both.
+  For the shared App Engine project, set `stage`'s `GCP_PROJECT_ID` to the
+  same project as `prod`. The stage Workload Identity service account needs
+  permission to deploy App Engine services and access the stage Secret Manager
+  secrets in that project; keep stage runtime service accounts and secrets
+  distinct from prod.
 - **Rules, Rulesets:** a ruleset on the default branch with a pull request and
   code-owner review, no force push, no deletion, and the `Lint` check required.
 - **Secrets and variables:** the environment secrets and variables in Step 8 of
   the guide, with new values where you can (this is a good moment to rotate them).
   Keep repository-level secrets empty. Both environments need the variable
   `CONSOLE_OIDC_MFA_AMR` (`mfa` for Auth0): the console refuses to start in
-  production without it, and Cloud Run takes a single value.
+  production without it.
 - **Scheduler ticks:** both servers scale to zero, so their scheduled work runs
   from a scheduler calling `/internal/tick`.
 
@@ -145,8 +158,11 @@ each click. In short, set:
   | `stage` | Cloud Scheduler `ngo-tick` | `0 * * * *` | `PUBLIC_BASE_URL` | stage secret `TICK_SECRET` as a bearer |
   | `stage` | Cloud Scheduler `ngo-console-tick` | `*/30 * * * *` | `CONSOLE_PUBLIC_BASE_URL` | stage secret `CONSOLE_TICK_SECRET` as a bearer |
 
-  Each stage deploy creates or updates both jobs. Set `CONSOLE_TICK_SECRET` on
-  `stage` to a new random value (for example `openssl rand -hex 32`), different
+  Configure both stage Cloud Scheduler jobs in the shared project, with these
+  schedules, URLs, and bearer tokens. The App Engine deploy does not create or
+  update the jobs. If they currently live in a separate stage project, recreate
+  them in the shared project. Set `CONSOLE_TICK_SECRET` on `stage` to a new
+  random value (for example `openssl rand -hex 32`), different
   from `TICK_SECRET`; without it the deploy warns and skips `ngo-console-tick`.
   It is also stored for the console on `prod` if you set it there, but App
   Engine cron does not need it. If an Identity-Aware Proxy or load balancer
@@ -176,7 +192,10 @@ each click. In short, set:
 
 ### 4. Point Google Cloud at this repository
 
-For each project (stage with `ENVIRONMENT=stage`, then prod with `ENVIRONMENT=prod`):
+For the shared App Engine project, point both environments' providers at the
+same project; the `stage` and `prod` deploy service accounts still need their
+own environment-specific access. Set up each environment's trust (for example,
+`stage` with `ENVIRONMENT=stage`, then `prod` with `ENVIRONMENT=prod`):
 
 ```bash
 PROJECT=<project> POOL=<pool> PROVIDER=<provider> DEPLOY_SA=<GCP_SERVICE_ACCOUNT> \
@@ -232,8 +251,8 @@ settings offer it. The browser and performance tests run here, not there.
 
 | Path | What it does |
 |---|---|
-| `.github/workflows/deploy.yml` | Entry point: checks the request, runs stage or prod, records the tag |
-| `.github/workflows/wc-reusable-deploy-cloudrun.yml` | Cloud Run deploy for the environment it is given |
+| `.github/workflows/deploy.yml` | Entry point: checks the request, deploys stage or prod to App Engine, records the tag |
+| `.github/workflows/wc-reusable-deploy-cloudrun.yml` | Reusable Cloud Run deploy workflow (not used by `Deploy`) |
 | `.github/workflows/wc-reusable-deploy-gcp.yml` | App Engine deploy for the environment it is given |
 | `.github/workflows/managed-indexes.yml` | Builds pending record indexes with the owner login and the serving release. By hand only; prod waits for a reviewer |
 | `.github/workflows/e2e-test.yml` | `Browser tests`: Playwright from the source repository's `tests/e2e` against stage or prod. By hand only |

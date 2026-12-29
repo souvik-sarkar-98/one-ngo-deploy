@@ -4,7 +4,7 @@ name: Deploy
 # each environment). Started by that repository's "Release" workflow after a
 # merge, or by hand from the Actions tab here.
 #
-#   target stage   version 1.2.0-develop.N   Cloud Run          no reviewer
+#   target stage   version 1.2.0-develop.N   App Engine service stage   no reviewer
 #   target prod    version 1.2.0             App Engine         waits for a reviewer on "prod"
 #
 # This repository is public and holds no application source. The release
@@ -24,10 +24,7 @@ on:
         description: 'Environment to deploy to'
         required: true
         type: choice
-        # Stage env is moved to render
-        # options: [stage, prod]
-        options:
-          - prod
+        options: [stage, prod]
       version:
         description: 'Release in the source repository: 1.2.0-develop.N for stage, 1.2.0 for prod'
         required: true
@@ -75,20 +72,21 @@ jobs:
           fi
           echo "### Deploy request: \`$VERSION\` to $TARGET" >> "$GITHUB_STEP_SUMMARY"
         
-  # Stage env is moved to render
-  # stage:
-  #   name: Stage (Cloud Run)
-  #   needs: check
-  #   if: inputs.target == 'stage'
-  #   permissions:
-  #     contents: read
-  #     id-token: write
-  #   uses: ./.github/workflows/wc-reusable-deploy-cloudrun.yml
-  #   with:
-  #     environment: ${{ inputs.target }}
-  #     version: ${{ inputs.version }}
-  #     deploy_console: ${{ inputs.deploy_console }}
-  #   secrets: inherit
+  stage:
+    name: Stage (App Engine)
+    needs: check
+    if: inputs.target == 'stage'
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/wc-reusable-deploy-gcp.yml
+    with:
+      environment: ${{ inputs.target }}
+      version: ${{ inputs.version }}
+      main_service: stage
+      console_service: stage-console
+      deploy_console: ${{ inputs.deploy_console }}
+    secrets: inherit
 
   prod:
     name: Production (App Engine)
@@ -109,12 +107,8 @@ jobs:
   # record does not need this job. The environment's reviewers may be asked again.
   cleanup:
     name: Clean up after deploy
-    # Stage env is moved to render
-    # needs: [check, stage, prod]
-    needs: [check, prod]
-    # Stage env is moved to render
-    # if: always() && needs.check.result == 'success' && (needs.stage.result == 'success' || needs.prod.result == 'success')
-    if: always() && needs.check.result == 'success' && (needs.prod.result == 'success')
+    needs: [check, stage, prod]
+    if: always() && needs.check.result == 'success' && (needs.stage.result == 'success' || needs.prod.result == 'success')
     permissions:
       contents: read
       id-token: write
@@ -132,8 +126,8 @@ jobs:
   # indexes workflow builds with that release.
   record:
     name: Record the deploy
-    needs: [check, prod]
-    if: always() && needs.check.result == 'success' && (needs.prod.result == 'success')
+    needs: [check, stage, prod]
+    if: always() && needs.check.result == 'success' && (needs.stage.result == 'success' || needs.prod.result == 'success')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -144,7 +138,7 @@ jobs:
           TAG: ${{ inputs.target }}/${{ inputs.version }}
           TARGET: ${{ inputs.target }}
           VERSION: ${{ inputs.version }}
-          SOURCE_SHA: ${{ needs.prod.outputs.source-sha }}
+          SOURCE_SHA: ${{ inputs.target == 'stage' && needs.stage.outputs.source-sha || needs.prod.outputs.source-sha }}
         run: |
           set -euo pipefail
           git fetch --tags --force --quiet
